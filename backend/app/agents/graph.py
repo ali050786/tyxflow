@@ -27,11 +27,17 @@ from app.core.llm import UsageTracker, get_client
 from app.core.tracing import finish_run_trace, run_trace, step_span
 from app.tools.base import ToolContext, UXTool
 from app.tools.generate_persona import GeneratePersonaTool
+from app.tools.generate_user_flow import GenerateUserFlowTool
+from app.tools.generate_user_stories import GenerateUserStoriesTool
 
 logger = logging.getLogger(__name__)
 
 TOOL_REGISTRY: Dict[str, UXTool] = {
-    tool.name: tool for tool in [GeneratePersonaTool()]
+    tool.name: tool for tool in [
+        GeneratePersonaTool(),
+        GenerateUserStoriesTool(),
+        GenerateUserFlowTool(),
+    ]
 }
 
 PLANNER_SYSTEM_PROMPT = """You are the planner of TyxFlow, an agentic system \
@@ -48,9 +54,17 @@ Respond with ONLY a JSON object, one of:
 Rules:
 - Call a tool only if it directly moves the request forward. If the request \
 is already satisfied by the steps taken, finish.
+- The request defines the scope. Once the deliverables it explicitly asks \
+for exist, finish — never add extra artifact types the user did not ask for, \
+even if they look like a helpful next step. ("Write user stories for X" \
+means stories only, not a flow built on them.)
 - If no available tool applies to the request, finish and say so honestly in \
 the summary — do not call an inapplicable tool just to act.
 - If a tool failed twice with the same error, finish and report it.
+- Step results include the row_id of every artifact written this run. When a \
+tool should build on an artifact produced earlier in THIS run (still a \
+draft), pass its row_id in that tool's *_row_ids argument. Otherwise leave \
+those arguments empty — tools find the latest approved artifacts themselves.
 - The reasoning field is a permanent audit log ("why-trail"); make it \
 specific to the request, never generic."""
 

@@ -92,6 +92,38 @@ def latest_approved(design_system_id, brand_id=None, types: list[str] | None = N
             return [dict(r) for r in cur.fetchall()]
 
 
+def get_rows(row_ids: list) -> list[dict]:
+    """Fetch specific rows by row_id, any status — the §5.2.3 escape hatch
+    ("unless a request explicitly targets a draft"), used when the planner
+    passes drafts produced earlier in the same run to a later tool. Raises
+    if any id is unknown, preserves the caller's order."""
+    if not row_ids:
+        return []
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                f"SELECT {COLUMNS} FROM artifacts WHERE row_id = ANY(%s::uuid[])",
+                ([str(r) for r in row_ids],),
+            )
+            found = {str(r["row_id"]): dict(r) for r in cur.fetchall()}
+    missing = [str(r) for r in row_ids if str(r) not in found]
+    if missing:
+        raise ValueError(f"artifact rows not found: {missing}")
+    return [found[str(r)] for r in row_ids]
+
+
+def staleness(row_id) -> dict | None:
+    """One row from the artifact_staleness view (§5.3): is_stale plus the
+    pinned-vs-latest-approved detail per stale dependency."""
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                "SELECT * FROM artifact_staleness WHERE row_id = %s", (row_id,)
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
 def get_row(row_id) -> dict | None:
     with get_connection() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:

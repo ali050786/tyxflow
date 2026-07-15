@@ -99,14 +99,21 @@ Goal: prove the planner → tool-call → memory-write → reasoning-log cycle w
 
 Goal: force the planner to make real choices between tools; first genuine test of "plan, don't pipeline." User stories and user flows come early because IA and wireframes are meaningless without testable requirements and a defined flow underneath.
 
-- [ ] Add `generate_user_stories`: reads approved personas, produces stories with explicit acceptance criteria
-- [ ] Add `generate_user_flow`: reads approved user stories, produces the step-by-step path *including branches* (cancel, backtrack, error exit) as a JSON graph (nodes/edges, Mermaid-renderable) per Technical Document §2
-- [ ] Test the full-chain request ("design a new registration flow"): planner sequences persona → user stories → user flow
-- [ ] Test the partial request ("write acceptance criteria for this existing flow"): planner skips persona/flow generation entirely
-- [ ] Confirm `depends_on` pins the exact versions actually used
-- [ ] Deliberately create staleness: approve a *new* persona version after user stories consumed the old one, and confirm the **staleness view** (Phase 0) correctly reports the user stories as stale. The loop doesn't need to *act* on staleness yet (that's Phase 4); the mechanism just has to detect it correctly
+- [x] Add `generate_user_stories`: reads approved personas, produces stories with explicit acceptance criteria → `backend/app/tools/generate_user_stories.py`; acceptance criteria are validated (≥2 testable criteria per story or the output is rejected)
+- [x] Add `generate_user_flow`: reads approved user stories, produces the step-by-step path *including branches* (cancel, backtrack, error exit) as a JSON graph (nodes/edges, Mermaid-renderable) per Technical Document §2 → `backend/app/tools/generate_user_flow.py`; `validate_flow` enforces the graph contract (referential integrity, one start, ≥1 end, cancel/back + error branches mandatory), `flow_to_mermaid` renders it
+- [x] Test the full-chain request ("design a new registration flow"): planner sequences persona → user stories → user flow → verified live on Groq (`verify_phase2 --real`): all three tools, in order, each grounding on the previous step's draft via `*_row_ids`
+- [x] Test the partial request ("write acceptance criteria for this existing flow"): planner skips persona/flow generation entirely → verified live: only `generate_user_stories` called (after adding an explicit scope rule to the planner prompt — see learned note)
+- [x] Confirm `depends_on` pins the exact versions actually used → mock checks assert the exact `{lineage_id, version}` pairs, including in-run draft pins; confirmed on the committed real rows too
+- [x] Deliberately create staleness: approve a *new* persona version after user stories consumed the old one, and confirm the **staleness view** (Phase 0) correctly reports the user stories as stale. The loop doesn't need to *act* on staleness yet (that's Phase 4); the mechanism just has to detect it correctly → stories flip to stale with pinned-v1-vs-latest-v2 detail; the flow (whose pinned stories are still latest approved) correctly stays fresh
 
-**Exit criteria:** the planner demonstrably makes different tool-call decisions for different request types, and the staleness view catches a real staleness case created by normal operation.
+**Exit criteria:** the planner demonstrably makes different tool-call decisions for different request types, and the staleness view catches a real staleness case created by normal operation. → **fully met**: 18/18 mechanical checks (`python -m app.agents.verify_phase2`, scripted LLM, rolled back) plus 8/8 on real Groq runs (`--real`): the full-chain and partial requests produced demonstrably different tool sequences.
+
+### Phase 2 — what we learned / what changed
+
+- **Single-run chains need the §5.2.3 draft escape hatch.** Tools read latest-approved by default, but in one run the upstream persona is still a draft. The new tools take optional `*_row_ids` arguments so the planner can explicitly target drafts produced earlier in the same run ("unless a request explicitly targets a draft"); `depends_on` pins them exactly, and the staleness math works unchanged on draft pins. The live planner used the mechanism correctly without special-casing.
+- **The real planner's failure mode was scope creep, not sequencing.** First live partial run correctly skipped persona generation but over-delivered a flow nobody asked for. Fixed with an explicit planner rule — "the request defines the scope; never add artifact types the user did not ask for" — and re-verified 8/8. Worth remembering for every future tool: the planner needs the boundary stated, not implied.
+- **Validate structured output at the tool boundary, before the store.** `validate_flow` rejects unknown-node edges and happy-path-only graphs pre-insert, so the planner sees a tool error it can react to and no malformed artifact is ever persisted. The branch requirement (cancel/back + error) encodes the taxonomy's "alternate paths are first-class" rule as a hard contract.
+- **Staleness detection needed zero new machinery**, as designed: approving persona v2 after stories consumed v1 flipped exactly the right artifacts in the Phase 0 view, with per-dependency detail, while downstream-of-fresh artifacts stayed fresh.
 
 ---
 

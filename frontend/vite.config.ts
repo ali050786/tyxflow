@@ -5,7 +5,9 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   server: {
-    // Must match CORS_ORIGINS in backend/.env.
+    // Must match CORS_ORIGINS in backend/.env. strictPort: fail loudly
+    // instead of drifting to 5174, which the backend's CORS would reject.
     port: 5173,
+    strictPort: true,
   }
 })

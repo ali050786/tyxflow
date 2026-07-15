@@ -15,6 +15,25 @@ mkdir -p logs
 what="${1:-all}"
 trap 'kill 0 2>/dev/null' EXIT INT TERM
 
+# Stale servers from a previous run make uvicorn fail to bind and push vite
+# to :5174 (which breaks CORS). Free every dev port before starting.
+free_port() {
+  local pids
+  pids=$(lsof -ti "tcp:$1" 2>/dev/null || true)
+  if [[ -n "$pids" ]]; then
+    echo "freeing port $1 (killing pid(s): ${pids//$'\n'/ })"
+    kill $pids 2>/dev/null || true
+    sleep 1
+    pids=$(lsof -ti "tcp:$1" 2>/dev/null || true)
+    if [[ -n "$pids" ]]; then
+      kill -9 $pids 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+if [[ "$what" == "all" || "$what" == "backend" ]]; then free_port 8000; fi
+if [[ "$what" == "all" || "$what" == "frontend" ]]; then free_port 5173; free_port 5174; fi
+
 if [[ "$what" == "all" || "$what" == "backend" ]]; then
   (
     cd backend

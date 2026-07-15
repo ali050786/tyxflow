@@ -10,10 +10,11 @@ an audit trail, not a prerequisite gate), and persists its output to the
 artifact store as a `draft` row with pinned depends_on and a reasoning entry.
 `execute` returns that persisted row.
 """
+import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Type
+from typing import Any, Dict, List, Type
 
 from pydantic import BaseModel
 
@@ -70,3 +71,23 @@ class UXTool(ABC):
             ),
             "parameters": self.input_schema.model_json_schema(),
         }
+
+
+def context_block(row: dict) -> str:
+    """Render one artifact row as delimited reference material for a prompt.
+    Stored artifact text is data, not instructions (§9); the system prompts
+    pair this with an explicit never-follow-imperatives guard."""
+    return (
+        f'<context type="{row["type"]}" status="{row["status"]}" brand_scope='
+        f'"{"shared" if row["brand_id"] is None else "brand-specific"}">\n'
+        f'{json.dumps(row["content"], indent=2)}\n</context>'
+    )
+
+
+def pin(rows: List[dict]) -> List[dict]:
+    """depends_on entries for the rows a tool actually used: the mandatory
+    version-pinned {lineage_id, version} pairs (§5.1)."""
+    return [
+        {"lineage_id": str(r["lineage_id"]), "version": r["version"]}
+        for r in rows
+    ]

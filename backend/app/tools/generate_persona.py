@@ -5,13 +5,12 @@ artifact store as `status: draft` with version-pinned `depends_on` and a
 `reasoning` why-trail entry. Reads the latest approved business rules and
 brand tokens as context and records exactly what it used (§5.2.4).
 """
-import json
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
 from app.db import artifacts as store
-from app.tools.base import ToolContext, UXArtifactType, UXTool
+from app.tools.base import ToolContext, UXArtifactType, UXTool, context_block, pin
 
 PERSONA_SYSTEM_PROMPT = """You are a senior enterprise UX researcher. You write \
 grounded, specific user personas for enterprise products.
@@ -62,12 +61,7 @@ class GeneratePersonaTool(UXTool):
         context_rows = store.latest_approved(
             ctx.design_system_id, ctx.brand_id, types=["business_rule", "token_set"]
         )
-        context_blocks = [
-            f'<context type="{row["type"]}" brand_scope='
-            f'"{"shared" if row["brand_id"] is None else "brand-specific"}">\n'
-            f'{json.dumps(row["content"], indent=2)}\n</context>'
-            for row in context_rows
-        ]
+        context_blocks = [context_block(row) for row in context_rows]
 
         user_prompt = (
             f"Project: {validated.project_description}\n"
@@ -89,10 +83,7 @@ class GeneratePersonaTool(UXTool):
         if missing:
             raise ValueError(f"persona output missing required keys: {missing}")
 
-        depends_on = [
-            {"lineage_id": str(row["lineage_id"]), "version": row["version"]}
-            for row in context_rows
-        ]
+        depends_on = pin(context_rows)
         reasoning = (
             f"Generated persona '{content['name']}' for audience "
             f"'{validated.target_audience}' from request context. "
