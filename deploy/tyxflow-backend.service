@@ -1,0 +1,19 @@
+# systemd unit for the TyxFlow backend on the droplet.
+# Install to /etc/systemd/system/tyxflow-backend.service then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now tyxflow-backend
+[Unit]
+Description=TyxFlow FastAPI backend
+After=network.target
+
+[Service]
+User=tyxflow
+Group=tyxflow
+WorkingDirectory=/opt/tyxflow/backend
+# All secrets live in this env file on the droplet, never in the repo (§9).
+EnvironmentFile=/opt/tyxflow/backend/.env
+ExecStart=/opt/tyxflow/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,202 @@
+-- ============================================================================
+-- TyxFlow artifact store — schema contract (Technical Document §5)
+--
+-- Single source of truth for all TyxFlow memory. One `artifacts` table:
+-- schema-flexible where it matters (JSONB content), relational where it
+-- matters (identity, versions, dependencies).
+--
+-- Versioning rules (§5.2) are enforced here, not left to application code:
+--   1. Rows are immutable — any change is a new row (trigger).
+--   2. At most one approved version per lineage (partial unique index),
+--      flipped transactionally by approve_artifact(); `approved` and
+--      `superseded` can only be set through that action (trigger guard).
+--   3. Latest-approved resolution: WHERE lineage_id = ? AND status = 'approved'.
+--   4. depends_on is a version-pinned audit trail, never a prerequisite gate.
+--
+-- Staleness (§5.3) is computed at query time by the artifact_staleness view,
+-- never stored as a flag.
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    row_id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    lineage_id        UUID NOT NULL,
+    version           INT  NOT NULL CHECK (version >= 1),
+    parent_version_id UUID REFERENCES artifacts (row_id),
+    design_system_id  UUID NOT NULL,
+    -- NULL = shared across all brands; set = brand fork or brand-only artifact.
+    brand_id          UUID,
+    -- lineage_id of the shared artifact this brand fork diverged from.
+    forked_from       UUID,
+    type              TEXT NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'draft'
+        CHECK (status IN ('draft', 'in_review', 'approved', 'superseded', 'rejected')),
+    -- The artifact itself; shape varies by type, defined by each tool's output schema.
+    content           JSONB NOT NULL,
+    -- Array of {lineage_id, version} pairs actually used. Pinning is mandatory.
+    depends_on        JSONB NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(depends_on) = 'array'),
+    created_by        JSONB NOT NULL
+        CHECK (
+            created_by ->> 'actor_type' IN ('human', 'tool')
+            AND created_by ? 'actor_id'
+        ),
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    reasoning         TEXT,
+
+    UNIQUE (lineage_id, version),
+    -- parent_version_id is null iff this is version 1 of its lineage.
+    CHECK ((version = 1) = (parent_version_id IS NULL)),
+    -- A fork must belong to a brand; a shared artifact cannot be a fork (§5.4).
+    CHECK (forked_from IS NULL OR brand_id IS NOT NULL)
+);
+
+-- Rule 2: at most one approved version per lineage, guaranteed by the database.
+CREATE UNIQUE INDEX IF NOT EXISTS one_approved_per_lineage
+    ON artifacts (lineage_id) WHERE status = 'approved';
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_lineage ON artifacts (lineage_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_system_type ON artifacts (design_system_id, type);
+-- The dependency walk (the impact engine's core query) filters into depends_on.
+CREATE INDEX IF NOT EXISTS idx_artifacts_depends_on
+    ON artifacts USING GIN (depends_on jsonb_path_ops);
+
+-- ----------------------------------------------------------------------------
+-- depends_on entries must be pinned {lineage_id, version} pairs referencing
+-- rows that exist. "depends on persona-123" without a version is invalid.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION validate_artifact_depends_on() RETURNS trigger AS $$
+DECLARE
+    dep JSONB;
+BEGIN
+    FOR dep IN SELECT * FROM jsonb_array_elements(NEW.depends_on) LOOP
+        IF jsonb_typeof(dep) <> 'object'
+           OR NOT (dep ? 'lineage_id')
+           OR NOT (dep ? 'version')
+           OR jsonb_typeof(dep -> 'version') <> 'number' THEN
+            RAISE EXCEPTION
+                'depends_on entries must be version-pinned {lineage_id, version} pairs, got: %',
+                dep;
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM artifacts a
+            WHERE a.lineage_id = (dep ->> 'lineage_id')::uuid
+              AND a.version = (dep ->> 'version')::int
+        ) THEN
+            RAISE EXCEPTION
+                'depends_on references a version that does not exist: %', dep;
+        END IF;
+    END LOOP;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS artifacts_validate_depends_on ON artifacts;
+CREATE TRIGGER artifacts_validate_depends_on
+    BEFORE INSERT ON artifacts
+    FOR EACH ROW EXECUTE FUNCTION validate_artifact_depends_on();
+
+-- ----------------------------------------------------------------------------
+-- Rule 1: rows are immutable. Only status may change, along the allowed
+-- transitions, and `approved` / `superseded` only via approve_artifact().
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION enforce_artifact_immutability() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION
+            'artifact rows are immutable and cannot be deleted (row_id: %)', OLD.row_id;
+    END IF;
+
+    IF (to_jsonb(NEW) - 'status') IS DISTINCT FROM (to_jsonb(OLD) - 'status') THEN
+        RAISE EXCEPTION
+            'artifact rows are immutable; create a new version instead (row_id: %)', OLD.row_id;
+    END IF;
+
+    IF OLD.status IN ('superseded', 'rejected') THEN
+        RAISE EXCEPTION
+            'status "%" is terminal; create a new version instead (row_id: %)',
+            OLD.status, OLD.row_id;
+    END IF;
+
+    IF NEW.status IN ('approved', 'superseded')
+       AND current_setting('tyxflow.in_approval', true) IS DISTINCT FROM 'on' THEN
+        RAISE EXCEPTION
+            'status "%" may only be set by the approve_artifact() action', NEW.status;
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS artifacts_enforce_immutability ON artifacts;
+CREATE TRIGGER artifacts_enforce_immutability
+    BEFORE UPDATE OR DELETE ON artifacts
+    FOR EACH ROW EXECUTE FUNCTION enforce_artifact_immutability();
+
+-- ----------------------------------------------------------------------------
+-- Rule 2: the transactional approval action. Approving vN flips the currently
+-- approved version (if any) to superseded in the same transaction. Handles the
+-- no-predecessor case (nothing to flip). The system performs the flip; no
+-- human or tool ever sets `superseded` manually.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION approve_artifact(p_row_id UUID) RETURNS void AS $$
+DECLARE
+    v_lineage UUID;
+    v_status  TEXT;
+BEGIN
+    SELECT lineage_id, status INTO v_lineage, v_status
+    FROM artifacts WHERE row_id = p_row_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'artifact % not found', p_row_id;
+    END IF;
+    IF v_status NOT IN ('draft', 'in_review') THEN
+        RAISE EXCEPTION 'cannot approve artifact in status "%"', v_status;
+    END IF;
+
+    PERFORM set_config('tyxflow.in_approval', 'on', true);
+
+    UPDATE artifacts SET status = 'superseded'
+    WHERE lineage_id = v_lineage AND status = 'approved';
+
+    UPDATE artifacts SET status = 'approved' WHERE row_id = p_row_id;
+
+    PERFORM set_config('tyxflow.in_approval', 'off', true);
+END;
+$$ LANGUAGE plpgsql;
+
+-- ----------------------------------------------------------------------------
+-- Staleness (§5.3): artifact A is stale iff any entry d in A.depends_on has
+-- latest_approved_version(d.lineage_id) > d.version. Computed at query time,
+-- never stored — stored flags rot the moment the next approval happens.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE VIEW artifact_staleness AS
+SELECT
+    a.row_id,
+    a.lineage_id,
+    a.version,
+    a.design_system_id,
+    a.brand_id,
+    a.type,
+    a.status,
+    EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(a.depends_on) dep
+        JOIN artifacts la
+          ON la.lineage_id = (dep ->> 'lineage_id')::uuid
+         AND la.status = 'approved'
+        WHERE la.version > (dep ->> 'version')::int
+    ) AS is_stale,
+    (
+        SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'lineage_id', dep ->> 'lineage_id',
+            'pinned_version', (dep ->> 'version')::int,
+            'latest_approved_version', la.version
+        )), '[]'::jsonb)
+        FROM jsonb_array_elements(a.depends_on) dep
+        JOIN artifacts la
+          ON la.lineage_id = (dep ->> 'lineage_id')::uuid
+         AND la.status = 'approved'
+        WHERE la.version > (dep ->> 'version')::int
+    ) AS stale_dependencies
+FROM artifacts a;

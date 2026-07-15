@@ -1,0 +1,48 @@
+from typing import List, Optional
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    PROJECT_NAME: str = "TyxFlow Backend"
+    API_V1_STR: str = "/api/v1"
+
+    # FastAPI configuration
+    PORT: int = 8000
+    HOST: str = "0.0.0.0"
+
+    # Static bearer token protecting the public API (Technical Document §9).
+    # Required even in solo v1; requests without it are rejected.
+    API_BEARER_TOKEN: Optional[str] = None
+
+    # Comma-separated list of allowed browser origins.
+    CORS_ORIGINS: str = "http://localhost:5173"
+
+    # LLM providers — harness/plumbing testing (Phase 0-3, locked): OpenRouter free models + Groq.
+    OPENROUTER_API_KEY: Optional[str] = None
+    GROQ_API_KEY: Optional[str] = None
+    # Quality bar / production only — not for routine harness testing.
+    ANTHROPIC_API_KEY: Optional[str] = None
+    # Backup if free-tier rate limits bite.
+    GEMINI_API_KEY: Optional[str] = None
+
+    # Neon Postgres — the single store for everything persistent:
+    # artifacts, pgvector embeddings, LangGraph checkpoints.
+    DATABASE_URL: Optional[str] = None
+
+    # Langfuse observability (wired in Phase 1).
+    LANGFUSE_PUBLIC_KEY: Optional[str] = None
+    LANGFUSE_SECRET_KEY: Optional[str] = None
+    LANGFUSE_HOST: str = "https://cloud.langfuse.com"
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
+
+    @property
+    def cors_origins_list(self) -> List[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+
+settings = Settings()
