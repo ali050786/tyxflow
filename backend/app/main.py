@@ -6,10 +6,12 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from app.agents.graph import app_graph, Artifact
+from app.agents import graph as agent_graph
 from app.api.schemas import ArtifactOut, PlanStep, RunRequest, RunResult
 from app.core.config import settings
+from app.core.llm import LLMNotConfigured
 from app.core.security import BearerTokenMiddleware
+from app.db import artifacts as artifact_store
 from app.db.seed import BRAND_AURABANK, SYNTH_DESIGN_SYSTEM_ID
 
 # Rate limiting on the public endpoint (Technical Document §9): protects the
@@ -39,64 +41,60 @@ def health_check():
     return {"status": "healthy", "project": settings.PROJECT_NAME}
 
 
+# Sync endpoint on purpose: the loop (LLM calls + Postgres writes) is
+# synchronous, and FastAPI runs `def` endpoints in its threadpool.
 @app.post(f"{settings.API_V1_STR}/runs", response_model=RunResult)
 @limiter.limit("10/minute")
-async def create_run(request: Request, payload: RunRequest) -> RunResult:
-    """v0 shape: natural-language request in, run result out (artifacts +
-    the plan and reasoning that produced them).
+def create_run(request: Request, payload: RunRequest) -> RunResult:
+    """Natural-language request in; run result out (Technical Document §2).
 
-    Phase 1 replaces the placeholder graph below with the real planning loop
-    (LLM planner, artifact-store writes, Langfuse tracing, checkpointing).
+    Phase 1: the real planning loop — LLM planner, tool execution writing to
+    the artifact store, Langfuse tracing, Neon-checkpointed, budget-railed.
     """
     run_id = uuid.uuid4()
     design_system_id = payload.design_system_id or SYNTH_DESIGN_SYSTEM_ID
     brand_id = payload.brand_id or BRAND_AURABANK
 
     try:
-        result = app_graph.invoke({
-            "user_request": payload.request,
-            "brand_id": str(brand_id),
-            "plan": [],
-            "current_step_index": 0,
-            "history": [],
-            "artifacts": [],
-            "status": "in_progress",
-            "logs": [f"run {run_id} initialized"],
-        })
+        final = agent_graph.run(run_id, payload.request, design_system_id, brand_id)
+    except LLMNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
-    # Adapt the placeholder graph's output to the v0 contract. Once tools
-    # write to the artifact store (Phase 1), these rows come from Postgres.
-    artifacts_created = []
-    for art in result.get("artifacts", []):
-        if not isinstance(art, Artifact):
-            continue
-        artifacts_created.append(ArtifactOut(
-            row_id=uuid.uuid4(),
-            lineage_id=uuid.uuid4(),
-            version=art.version,
-            design_system_id=design_system_id,
-            brand_id=brand_id,
-            type=art.type.value,
-            status="draft",
-            content=art.content,
-            depends_on=[],
-            created_by={"actor_type": "tool", "actor_id": art.created_by_tool},
-            reasoning=art.reasoning,
-        ))
+    reasoning_log = list(final["logs"])
+    if final.get("termination_reason"):
+        reasoning_log.append(f"Terminated: {final['termination_reason']}")
+    if final.get("summary"):
+        reasoning_log.append(f"Summary: {final['summary']}")
 
     return RunResult(
         run_id=run_id,
         request=payload.request,
         design_system_id=design_system_id,
         brand_id=brand_id,
-        status="completed",
-        plan=[PlanStep(**step) for step in result.get("plan", [])],
-        artifacts_created=artifacts_created,
+        status=final["status"] if final["status"] != "in_progress" else "failed",
+        plan=[PlanStep(**step) for step in final["plan"]],
+        artifacts_created=[ArtifactOut(**row) for row in final["artifact_rows"]],
         artifacts_updated=[],
-        reasoning_log=result.get("logs", []),
+        reasoning_log=reasoning_log,
     )
+
+
+@app.post(f"{settings.API_V1_STR}/artifacts/{{row_id}}/approve", response_model=ArtifactOut)
+@limiter.limit("30/minute")
+def approve_artifact(request: Request, row_id: uuid.UUID) -> ArtifactOut:
+    """The transactional approval action (§5.2.2): flips the previously
+    approved version to superseded in the same transaction. The only path
+    that can set those statuses — enforced by the database."""
+    if artifact_store.get_row(row_id) is None:
+        raise HTTPException(status_code=404, detail=f"artifact {row_id} not found")
+    try:
+        row = artifact_store.approve(row_id)
+    except Exception as exc:
+        # e.g. 'cannot approve artifact in status "superseded"'
+        raise HTTPException(status_code=409, detail=str(exc))
+    return ArtifactOut(**row)
 
 
 if __name__ == "__main__":

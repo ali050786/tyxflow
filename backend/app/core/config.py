@@ -25,6 +25,16 @@ class Settings(BaseSettings):
     # Backup if free-tier rate limits bite.
     GEMINI_API_KEY: Optional[str] = None
 
+    # Which provider the loop uses. "auto" picks groq if GROQ_API_KEY is set,
+    # else openrouter. Model defaults live in app/core/llm.py per provider.
+    LLM_PROVIDER: str = "auto"  # auto | groq | openrouter
+    LLM_MODEL: Optional[str] = None
+
+    # Loop safety rails (Technical Document §3) — built in Phase 1, not retrofitted.
+    RUN_RECURSION_LIMIT: int = 25
+    RUN_MAX_TOKENS: int = 200_000       # cumulative tokens per run
+    RUN_TIMEOUT_SECONDS: float = 180.0  # wall clock per run
+
     # Neon Postgres — the single store for everything persistent:
     # artifacts, pgvector embeddings, LangGraph checkpoints.
     DATABASE_URL: Optional[str] = None

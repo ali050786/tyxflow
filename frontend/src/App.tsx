@@ -214,7 +214,7 @@ export default function App() {
           </nav>
         </div>
         <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>
-          <div>Memory: Appwrite Cloud</div>
+          <div>Memory: Neon Postgres</div>
           <div>Analytics: Langfuse</div>
           <div style={{ marginTop: '0.25rem' }}>v0.1.0-alpha</div>
         </div>
@@ -229,7 +229,7 @@ export default function App() {
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <span className="status-badge approved" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
-              <Database size={12} /> Appwrite Online
+              <Database size={12} /> Neon Postgres
             </span>
           </div>
         </header>

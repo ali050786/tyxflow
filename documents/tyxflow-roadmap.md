@@ -74,16 +74,24 @@ Goal: lock just enough scaffolding that Phase 1 has somewhere to live.
 
 Goal: prove the planner → tool-call → memory-write → reasoning-log cycle works end to end, with safety rails and tracing from day one. Not "build a good persona generator": prove the harness, using one tool.
 
-- [ ] Decide the first tool: `generate_persona` (default) or `generate_user_stories`; pick whichever you can judge output quality on most confidently
-- [ ] Build the planning step: given a request, the model produces a task plan
-- [ ] Build the one tool as a structured LLM call producing structured JSON output (`content`), written to the artifact store as `status: draft` with `depends_on` and `reasoning` populated
-- [ ] **Wire Langfuse from the first run**: every run gets a `run_id`, traced end-to-end (tokens, cost, latency, tool calls). Never debug blind
-- [ ] **Build the safety rails into the loop now** (Technical Document §3): `recursion_limit` (~25), per-run token/cost ceiling, wall-clock timeout, graceful "out of budget, here's where I got to" termination
-- [ ] **Enable the LangGraph Postgres checkpointer on Neon now**, even though nothing interrupts yet: Phase 4's human-review pause is an `interrupt()` on top of this, and retrofitting checkpointing later is painful
-- [ ] Confirm the reasoning log captures *why* the planner chose the tool, not just that it did
-- [ ] Manually flip an artifact to `approved` via the transactional approval action (which must handle the supersede flip even when there's no predecessor)
+- [x] Decide the first tool: `generate_persona` (default) or `generate_user_stories`; pick whichever you can judge output quality on most confidently → `generate_persona` (kept the default; the Phase 0 scaffold already pointed there)
+- [x] Build the planning step: given a request, the model produces a task plan → LLM planner node in `backend/app/agents/graph.py`; plans one step at a time, re-evaluated after every tool result (plan → act → observe → repeat)
+- [x] Build the one tool as a structured LLM call producing structured JSON output (`content`), written to the artifact store as `status: draft` with `depends_on` and `reasoning` populated → `backend/app/tools/generate_persona.py`; reads approved business rules + brand tokens, pins them in `depends_on`
+- [x] **Wire Langfuse from the first run**: every run gets a `run_id`, traced end-to-end (tokens, cost, latency, tool calls). Never debug blind → `backend/app/core/tracing.py` (run trace + step spans + langfuse.openai generation capture); keys live in `backend/.env` (JP region), first real run traced and inspected
+- [x] **Build the safety rails into the loop now** (Technical Document §3): `recursion_limit` (~25), per-run token/cost ceiling, wall-clock timeout, graceful "out of budget, here's where I got to" termination → all three rails verified by forcing each limit
+- [x] **Enable the LangGraph Postgres checkpointer on Neon now**, even though nothing interrupts yet: Phase 4's human-review pause is an `interrupt()` on top of this, and retrofitting checkpointing later is painful → `backend/app/agents/checkpointer.py`, `thread_id` = `run_id`, verified retrievable
+- [x] Confirm the reasoning log captures *why* the planner chose the tool, not just that it did → planner must emit `reasoning` per decision ("name the alternative you rejected"); stored on the plan step and in the run log
+- [x] Manually flip an artifact to `approved` via the transactional approval action (which must handle the supersede flip even when there's no predecessor) → `POST /api/v1/artifacts/{row_id}/approve`; both the no-predecessor case and the v2-supersedes-v1 flip verified
 
-**Exit criteria:** request in → plan → correct tool called → versioned artifact written → traced in Langfuse → loop terminates correctly, including when forced past its iteration/budget limits.
+**Exit criteria:** request in → plan → correct tool called → versioned artifact written → traced in Langfuse → loop terminates correctly, including when forced past its iteration/budget limits. → **fully met**: 17/17 mechanical checks (`python -m app.agents.verify_phase1`, scripted LLM, rolled back) **plus** the real end-to-end run on Groq (`--real`, 3/3): planner reasoned, persona written grounded in approved business rules, traced in Langfuse; also exercised manually through the UI
+
+### Phase 1 — what we learned / what changed
+
+- **The planner plans one step at a time, not a whole task list up front.** The loop is plan → act → observe → repeat; the "plan" surfaced in the API is the accumulated why-trail of decisions actually taken. This matches §3 better than a big upfront plan the loop would then blindly execute, and Phase 2's "different decisions for different requests" test falls out naturally.
+- **Budget/usage lives in checkpointable state, not in objects.** Token counts are plain ints in the LangGraph state (the checkpointer serializes every step), and each node uses a short-lived usage tracker that folds back into state. The rails read settings at check time, which also makes them trivially forceable in verification.
+- **Verification can stay rollback-safe even though the loop commits.** `app.db.database.override_connection()` routes every artifact write in a run through one transaction the verify script rolls back — necessary because artifact rows are immutable and a committed test row is permanent. Checkpoint rows do persist; they're operational data, not artifacts.
+- **The scripted-LLM seam is the mock boundary.** `app.core.llm.set_client_override()` swaps in a deterministic client, so loop mechanics are verifiable offline and provider flakiness (free-tier 429s) never blocks harness testing.
+- **Langfuse v4 renamed its span API** (`start_as_current_span` → `start_as_current_observation`; trace attributes via `propagate_attributes`; trace I/O via `set_trace_io`). Caught on the first real run; keep the SDK's actual surface, not the docs' v2/v3 examples, as the reference.
 
 ---
 
