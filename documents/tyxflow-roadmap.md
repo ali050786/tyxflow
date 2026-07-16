@@ -140,14 +140,14 @@ Goal: prove on-demand subagent dispatch; bring IA and edge cases online (edge ca
 
 Goal: the core differentiator. A tool the loop calls when a request implies a change to existing state.
 
-- [ ] Build `run_diff_analysis`: given a change, use the staleness view + recursive walk over `depends_on` to find everything downstream, including transitive effects
-- [ ] Explicitly include edge-case artifacts in the walk: a flow change (8 screens → 5) must surface which edge cases tied to removed screens are now orphaned or need re-authoring, not just which flows/personas are affected. Silently orphaned edge cases are exactly the bug class that ships unnoticed
-- [ ] Include brand-fork semantics (Technical Document §5.4): a shared-artifact change flags dependent brand forks for review rather than auto-propagating into them
-- [ ] Test that the planner recognizes when a request requires this tool ("cut registration from 8 screens to 5" triggers diff analysis, not persona generation)
-- [ ] Build the blast-radius heuristic: small/unambiguous changes auto-resolve; large/ambiguous ones pause the run via **LangGraph `interrupt()`** on the Phase 1 checkpointer, wait for the human decision in the artifact panel, then resume from the checkpoint
-- [ ] Batch, don't drip: one consolidated review per change ("here's what auto-updated, here are the 3 things needing your call"), never one-by-one prompts
+- [x] Build `run_diff_analysis`: given a change, use the staleness view + recursive walk over `depends_on` to find everything downstream, including transitive effects → `backend/app/tools/run_diff_analysis.py` + `backend/app/db/impact.py` (one recursive CTE over the store; deliberately deterministic — no LLM call). Takes a **staged change** (a draft new version of an approved lineage, staged via `generate_user_flow` `revise=true`), diffs it structurally against the approved version, and persists a versioned `impact_analysis` artifact pinning everything it examined
+- [x] Explicitly include edge-case artifacts in the walk: a flow change (8 screens → 5) must surface which edge cases tied to removed screens are now orphaned or need re-authoring, not just which flows/personas are affected. Silently orphaned edge cases are exactly the bug class that ships unnoticed → orphan detection intersects each case's `affected_flow_nodes` with the diff's removed nodes; verified to surface exactly the orphaned cases, per case, with the vanished node ids
+- [x] Include brand-fork semantics (Technical Document §5.4): a shared-artifact change flags dependent brand forks for review rather than auto-propagating into them → the walk traverses `forked_from` as well as `depends_on`; forks of the changed lineage always classify needs-review
+- [x] Test that the planner recognizes when a request requires this tool ("cut registration from 8 screens to 5" triggers diff analysis, not persona generation) → live run (`verify_phase4 --real`): the planner staged the revision then called `run_diff_analysis` unprompted, with no persona/story generation
+- [x] Build the blast-radius heuristic: small/unambiguous changes auto-resolve; large/ambiguous ones pause the run via **LangGraph `interrupt()`** on the Phase 1 checkpointer, wait for the human decision in the artifact panel, then resume from the checkpoint → deterministic rules (orphaned edge cases or brand forks ⇒ review; impact set > `DIFF_REVIEW_IMPACT_THRESHOLD` ⇒ review; else auto-resolve); a dedicated review node calls `interrupt()`; `POST /api/v1/runs/{run_id}/resume` re-enters it with the decision (approve = the transactional §5.2.2 flip; reject = staged draft rejected)
+- [x] Batch, don't drip: one consolidated review per change ("here's what auto-updated, here are the 3 things needing your call"), never one-by-one prompts → one `pending_review` payload per run, rendered as a single review card in the artifact panel with approve/reject driving the resume
 
-**Exit criteria:** a staged change in the synthetic system correctly triggers diff analysis unprompted, surfaces everything it should (nothing it shouldn't), pauses for one consolidated human review, and resumes cleanly.
+**Exit criteria:** a staged change in the synthetic system correctly triggers diff analysis unprompted, surfaces everything it should (nothing it shouldn't), pauses for one consolidated human review, and resumes cleanly. → **fully met**: 28/28 mechanical checks (`python -m app.agents.verify_phase4`, scripted LLM, rolled back: direct + transitive dependents, exact orphan set, fork flagged, unrelated artifacts excluded, approve and reject paths, auto-resolve path never pauses) plus 7/7 on a real run (diff analysis unprompted, one pause, clean resume with the transactional flip).
 
 ### 🎯 Milestone: the Sudhir demo (end of Phase 4)
 
@@ -159,6 +159,16 @@ This is the first point where TyxFlow shows something no shipping tool does, so 
 4. Approve. Versions update transactionally; the why-trail shows the reasoning end to end.
 
 The before/after of the artifact graph is the money shot. Everything shown is synthetic and independently built (Technical Document §11). Phases 1-3 are plumbing an audience can't see; this milestone keeps them honest about what they're building toward.
+
+### Phase 4 — what we learned / what changed
+
+- **The diff engine is deterministic on purpose — no LLM call.** The same staged change always yields the same blast radius: one recursive CTE over `depends_on` (+ `forked_from`) plus a structural diff. The LLM decides *when* to analyze; the store decides *what* is affected. This also made the walk cross-checkable against the staleness view: after the approve, exactly the artifacts the walk surfaced flip stale.
+- **"Given a change" needed a concrete shape: the staged revision.** Diff analysis requires a draft vN+1 of an existing lineage to compare, so `generate_user_flow` gained `revise=true` — and its revise contract ("reuse surviving node ids verbatim") is what makes orphan detection meaningful: stable ids are how the engine tells a removed screen from a renamed one.
+- **`interrupt()` re-runs its node from the top on resume.** So the pause lives in a dedicated review node: the executor writes the analysis (side effects before), the review node pauses (side effects strictly after the `interrupt()` call, which run exactly once on resume). The node also resets the wall-clock deadline post-resume so a human's thinking time never consumes the run's budget rail.
+- **A revision must never pin its own predecessor in `depends_on`** — it would mark itself stale the moment it is approved. `parent_version_id` already carries that provenance.
+- **Auto-resolve means "no pause", not "auto-approve".** A small unambiguous change completes the run but leaves the staged draft in the normal approval queue; nothing reaches `approved` except through the transactional action, human-triggered (review card or approve endpoint).
+- **The impact analysis is itself a versioned artifact** (`impact_analysis`), pinning the staged draft, the approved baseline, and every impacted row — the consolidated review is a durable, staleness-tracked decision record, not a transient UI state.
+- The workspace now reads the real store (`GET /api/v1/artifacts`, loaded on startup): mock artifacts and the frontend's local-only approve are retired; refresh shows Neon's truth.
 
 ---
 

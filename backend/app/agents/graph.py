@@ -21,16 +21,19 @@ from typing import Any, Dict, List, Optional, TypedDict
 
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, StateGraph
+from langgraph.types import Command, interrupt
 
 from app.core.config import settings
 from app.core.llm import UsageTracker, get_client
 from app.core.tracing import finish_run_trace, run_trace, step_span
+from app.db import artifacts as artifact_store
 from app.tools.base import ToolContext, UXTool
 from app.tools.generate_edge_cases import GenerateEdgeCasesTool
 from app.tools.generate_ia import GenerateIATool
 from app.tools.generate_persona import GeneratePersonaTool
 from app.tools.generate_user_flow import GenerateUserFlowTool
 from app.tools.generate_user_stories import GenerateUserStoriesTool
+from app.tools.run_diff_analysis import RunDiffAnalysisTool
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +44,7 @@ TOOL_REGISTRY: Dict[str, UXTool] = {
         GenerateUserFlowTool(),
         GenerateIATool(),
         GenerateEdgeCasesTool(),
+        RunDiffAnalysisTool(),
     ]
 }
 
@@ -69,6 +73,13 @@ the summary — do not call an inapplicable tool just to act.
 tool should build on an artifact produced earlier in THIS run (still a \
 draft), pass its row_id in that tool's *_row_ids argument. Otherwise leave \
 those arguments empty — tools find the latest approved artifacts themselves.
+- When the request implies CHANGING existing approved state (cut, reduce, \
+modify, redesign, or remove something that already exists), never treat it \
+as fresh generation: first stage the change as a draft new version (e.g. \
+generate_user_flow with revise=true), then call run_diff_analysis with the \
+staged row_id. If the blast radius requires it, the run pauses for one \
+consolidated human review on its own — after a human_review step appears in \
+the history, act on its decision (normally: finish and summarize it).
 - The reasoning field is a permanent audit log ("why-trail"); make it \
 specific to the request, never generic."""
 
@@ -85,6 +96,7 @@ class AgentState(TypedDict):
     pending_step: Optional[Dict[str, Any]]
     observations: List[Dict[str, Any]]  # tool results fed back to the planner
     artifact_rows: List[Dict[str, Any]]  # rows persisted to the artifact store
+    pending_review: Optional[Dict[str, Any]]  # consolidated review awaiting a human
     status: str                    # in_progress | completed | out_of_budget | failed
     termination_reason: Optional[str]
     summary: Optional[str]
@@ -211,6 +223,7 @@ def executor_node(state: AgentState) -> AgentState:
         brand_id=state["brand_id"],
     )
 
+    pending_review = None
     try:
         with step_span(f"tool:{tool.name}", input=step["args"]):
             row = tool.execute(step["args"], ctx)
@@ -226,6 +239,19 @@ def executor_node(state: AgentState) -> AgentState:
         artifact_rows = state["artifact_rows"] + [_json_safe(row)]
         log = (f"{tool.name} wrote {row['type']} v{row['version']} "
                f"(row {row['row_id']}, draft) to the artifact store")
+        if row["type"] == "impact_analysis":
+            # The blast-radius call: surface it to the planner, and stage the
+            # consolidated review pause when a human decision is required.
+            content = row["content"]
+            observation["requires_human_review"] = content["requires_human_review"]
+            observation["review_note"] = content["review_note"]
+            if content["requires_human_review"]:
+                pending_review = {
+                    "impact_analysis_row_id": str(row["row_id"]),
+                    **_json_safe(content),
+                }
+                log += (f" — blast radius requires review: "
+                        f"{content['review_note']}")
     except Exception as exc:
         logger.exception("tool %s failed", tool.name)
         observation = {"tool": tool.name, "status": "error", "error": str(exc)}
@@ -235,12 +261,80 @@ def executor_node(state: AgentState) -> AgentState:
     return {
         **state,
         "pending_step": None,
+        "pending_review": pending_review,
         "prompt_tokens": state["prompt_tokens"] + usage.prompt_tokens,
         "completion_tokens": state["completion_tokens"] + usage.completion_tokens,
         "plan": state["plan"] + [step],
         "observations": state["observations"] + [observation],
         "artifact_rows": artifact_rows,
         "logs": state["logs"] + [log],
+    }
+
+
+def review_node(state: AgentState) -> AgentState:
+    """The consolidated human review (roadmap Phase 4): ONE batched decision
+    per change — here's what auto-updates, here's what needs your call —
+    never one-by-one prompts.
+
+    interrupt() pauses the run on the Phase 1 checkpointer; the API surfaces
+    the payload; resume_run() feeds the human decision back in, and execution
+    continues from this exact point. Everything before the interrupt call
+    re-runs on resume, so it stays side-effect free; everything after runs
+    exactly once."""
+    payload = state["pending_review"]
+    decision = interrupt(payload) or {}
+
+    action = decision.get("decision")
+    if action not in ("approve", "reject"):
+        raise ValueError(
+            f"review decision must be 'approve' or 'reject', got {action!r}"
+        )
+    staged_row_id = payload["staged_change"]["row_id"]
+    if action == "approve":
+        # The transactional flip (§5.2.2): staged draft → approved, previous
+        # approved version → superseded, one transaction.
+        updated = artifact_store.approve(staged_row_id)
+        outcome = (f"human approved the staged change; "
+                   f"{updated['type']} v{updated['version']} is now approved "
+                   f"(previous version superseded transactionally)")
+    else:
+        updated = artifact_store.reject(staged_row_id)
+        outcome = (f"human rejected the staged change; "
+                   f"{updated['type']} v{updated['version']} marked rejected")
+
+    updated_safe = _json_safe(updated)
+    artifact_rows = [
+        updated_safe if r["row_id"] == str(updated["row_id"]) else r
+        for r in state["artifact_rows"]
+    ]
+    if not any(r["row_id"] == str(updated["row_id"]) for r in artifact_rows):
+        artifact_rows.append(updated_safe)
+
+    step = {
+        "tool": "human_review",
+        "args": {"decision": action},
+        "reasoning": ("blast radius required one consolidated human decision: "
+                      + payload.get("review_note", "")),
+    }
+    observation = {
+        "tool": "human_review",
+        "status": "success",
+        "decision": action,
+        "notes": decision.get("notes"),
+        "staged_row_id": staged_row_id,
+        "staged_status": updated["status"],
+        "outcome": outcome,
+    }
+    return {
+        **state,
+        "pending_review": None,
+        # The human decision may have taken hours; the wall-clock rail should
+        # budget the resumed leg, not the wait.
+        "deadline": time.monotonic() + settings.RUN_TIMEOUT_SECONDS,
+        "plan": state["plan"] + [step],
+        "observations": state["observations"] + [observation],
+        "artifact_rows": artifact_rows,
+        "logs": state["logs"] + [f"human_review: {outcome}"],
     }
 
 
@@ -255,16 +349,25 @@ def _route_after_planner(state: AgentState) -> str:
     return "end"
 
 
+def _route_after_executor(state: AgentState) -> str:
+    return "review" if state["pending_review"] else "planner"
+
+
 def build_graph(checkpointer=None):
     workflow = StateGraph(AgentState)
     workflow.add_node("planner", planner_node)
     workflow.add_node("executor", executor_node)
+    workflow.add_node("review", review_node)
     workflow.set_entry_point("planner")
     workflow.add_conditional_edges(
         "planner", _route_after_planner,
         {"executor": "executor", "planner": "planner", "end": END},
     )
-    workflow.add_edge("executor", "planner")
+    workflow.add_conditional_edges(
+        "executor", _route_after_executor,
+        {"review": "review", "planner": "planner"},
+    )
+    workflow.add_edge("review", "planner")
     return workflow.compile(checkpointer=checkpointer)
 
 
@@ -300,6 +403,7 @@ def run(run_id, user_request: str, design_system_id, brand_id=None, graph=None,
         "pending_step": None,
         "observations": [],
         "artifact_rows": [],
+        "pending_review": None,
         "status": "in_progress",
         "termination_reason": None,
         "summary": None,
@@ -311,22 +415,64 @@ def run(run_id, user_request: str, design_system_id, brand_id=None, graph=None,
         "brand_id": str(brand_id) if brand_id else None,
         "llm_provider": llm_provider or "auto",
     }) as span:
-        try:
-            final = graph.invoke(initial, config)
-        except GraphRecursionError:
-            # The iteration rail: recover the checkpointed state and report
-            # where the run got to instead of surfacing a stack trace.
-            snapshot = graph.get_state(config)
-            recovered = dict(snapshot.values) if snapshot and snapshot.values else dict(initial)
-            final = _out_of_budget(
-                recovered,
-                f"iteration limit reached (recursion_limit={settings.RUN_RECURSION_LIMIT})",
-            )
-        finish_run_trace(span, {
-            "status": final["status"],
-            "termination_reason": final.get("termination_reason"),
-            "summary": final.get("summary"),
-            "artifacts": len(final["artifact_rows"]),
-            "total_tokens": final["prompt_tokens"] + final["completion_tokens"],
-        })
+        final = _invoke(graph, initial, config, initial)
+        finish_run_trace(span, _trace_output(final))
     return final
+
+
+def resume_run(run_id, decision: Dict[str, Any], graph=None) -> AgentState:
+    """Resume a run paused at the consolidated review, from its checkpoint.
+
+    `decision` is the human's batched call: {"decision": "approve"|"reject",
+    "notes": ...}. It re-enters the review node exactly where interrupt()
+    paused; the node applies the decision (transactional approve / reject of
+    the staged change) and the loop continues to the planner."""
+    graph = graph or get_graph()
+    config = {
+        "configurable": {"thread_id": str(run_id)},
+        "recursion_limit": settings.RUN_RECURSION_LIMIT,
+    }
+    snapshot = graph.get_state(config)
+    if snapshot is None or not snapshot.values:
+        raise ValueError(f"run {run_id} not found")
+    if not any(getattr(t, "interrupts", ()) for t in (snapshot.tasks or ())):
+        raise ValueError(f"run {run_id} is not awaiting review")
+
+    with run_trace(run_id, f"resume with decision: {decision.get('decision')}",
+                   metadata={"resumed": True}) as span:
+        final = _invoke(graph, Command(resume=decision), config,
+                        dict(snapshot.values))
+        finish_run_trace(span, _trace_output(final))
+    return final
+
+
+def _invoke(graph, payload, config, recovery_state) -> AgentState:
+    """One graph invocation with the shared rail/interrupt handling: the
+    iteration rail reports gracefully, and a pending interrupt comes back as
+    status awaiting_review (checkpointed state stays in_progress — the run
+    isn't over, it's parked)."""
+    try:
+        final = dict(graph.invoke(payload, config))
+    except GraphRecursionError:
+        snapshot = graph.get_state(config)
+        recovered = dict(snapshot.values) if snapshot and snapshot.values else dict(recovery_state)
+        return _out_of_budget(
+            recovered,
+            f"iteration limit reached (recursion_limit={settings.RUN_RECURSION_LIMIT})",
+        )
+    if final.pop("__interrupt__", None):
+        final["status"] = "awaiting_review"
+        final["logs"] = final["logs"] + [
+            "run paused: consolidated review awaiting a human decision"
+        ]
+    return final
+
+
+def _trace_output(final: AgentState) -> dict:
+    return {
+        "status": final["status"],
+        "termination_reason": final.get("termination_reason"),
+        "summary": final.get("summary"),
+        "artifacts": len(final["artifact_rows"]),
+        "total_tokens": final["prompt_tokens"] + final["completion_tokens"],
+    }

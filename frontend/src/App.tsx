@@ -1,14 +1,16 @@
-import { useState } from 'react';
-import { 
-  Terminal, 
-  Play, 
-  Check, 
-  Layers, 
-  Database, 
-  RefreshCw, 
-  User, 
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Terminal,
+  Play,
+  Check,
+  X,
+  Layers,
+  Database,
+  RefreshCw,
+  User,
   FileText,
-  Activity
+  Activity,
+  GitBranch
 } from 'lucide-react';
 import './App.css';
 
@@ -23,41 +25,34 @@ interface Artifact {
   content: any;
 }
 
-// Initial mock artifacts to present a realistic design state out-of-the-box
-const INITIAL_ARTIFACTS: Artifact[] = [
-  {
-    id: "art_persona_user_01",
-    type: "persona",
-    version: 2,
-    status: "approved",
-    depends_on: [],
-    created_by_tool: "generate_persona",
-    reasoning: "Updated demographics and behaviors based on Q3 regulatory updates and user interviews.",
-    content: {
-      name: "Marcus Vance",
-      role: "Compliance Officer",
-      demographics: { age: 47, tech_savviness: "Medium" },
-      goals: ["Perform rapid audit checks without navigating multiple tabs", "Ensure 100% adherence to FINRA guidelines"],
-      frustrations: ["Session timeouts while filling audit reports", "Lack of keyboard shortcuts for fast workflows"]
-    }
-  },
-  {
-    id: "art_story_compliance_02",
-    type: "user_story",
-    version: 1,
-    status: "draft",
-    depends_on: ["art_persona_user_01"],
-    created_by_tool: "generate_user_stories",
-    reasoning: "Generated to cover high-priority compliance audit flows from Marcus's goals.",
-    content: {
-      story: "As a Compliance Officer, I want to approve reports in a batch, so that I don't lose time clicking each item.",
-      acceptance_criteria: [
-        "Given 10 pending reports, when selecting batch mode, then multi-select checkboxes are visible.",
-        "When click 'Approve All Selected', a summary confirmation modal displays total counts."
-      ]
-    }
-  }
-];
+// The consolidated review a paused run surfaces (Phase 4): what auto-updates,
+// what needs the human's call. One batch, never one-by-one prompts.
+interface PendingReview {
+  runId: string;
+  change_description: string;
+  review_note: string;
+  staged_change: any;
+  diff: any;
+  auto_resolved: any[];
+  needs_review: any[];
+}
+
+const API_BASE = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
+const API_HEADERS = {
+  'Content-Type': 'application/json',
+  'Authorization': `Bearer ${import.meta.env.VITE_API_BEARER_TOKEN || ''}`,
+};
+
+const mapArtifact = (art: any): Artifact => ({
+  id: art.row_id,
+  type: art.type,
+  version: art.version,
+  status: art.status,
+  depends_on: (art.depends_on || []).map((d: any) => `${d.lineage_id}@v${d.version}`),
+  created_by_tool: art.created_by?.actor_id ?? 'unknown',
+  reasoning: art.reasoning,
+  content: art.content,
+});
 
 export default function App() {
   const [prompt, setPrompt] = useState('');
@@ -65,27 +60,75 @@ export default function App() {
   const [isRunning, setIsRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>([
     "System status: Ready.",
-    "Durable artifact store connected (Neon Postgres).",
   ]);
-  const [artifacts, setArtifacts] = useState<Artifact[]>(INITIAL_ARTIFACTS);
-  const [selectedArtifact, setSelectedArtifact] = useState<Artifact | null>(INITIAL_ARTIFACTS[0]);
+  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
+  const [selectedArtifact, setSelectedArtifact] = useState<Artifact | null>(null);
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [pendingReview, setPendingReview] = useState<PendingReview | null>(null);
+
+  // The workspace reads the real artifact store, not mocks: a page refresh
+  // shows exactly what is in Neon.
+  const loadArtifacts = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_BASE}/api/v1/artifacts`, { headers: API_HEADERS });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const rows = await response.json();
+      setArtifacts(rows.map(mapArtifact));
+      return rows.length as number;
+    } catch (err) {
+      setLogs(prev => [...prev, `[ERROR] Could not load the artifact store: ${(err as Error).message}`]);
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    loadArtifacts().then(count => {
+      if (count !== null) {
+        setLogs(prev => [...prev, `Durable artifact store connected (Neon Postgres): ${count} rows.`]);
+      }
+    });
+  }, [loadArtifacts]);
+
+  // Shared handling for a RunResult from POST /runs or POST /runs/{id}/resume.
+  const processRunResult = async (data: any) => {
+    const reasoningLog: string[] = data.reasoning_log || [];
+    reasoningLog.forEach((logLine: string, index: number) => {
+      setTimeout(() => {
+        setLogs(prev => [...prev, `[Agent] ${logLine}`]);
+      }, index * 400);
+    });
+
+    if (data.status === 'awaiting_review' && data.review) {
+      setPendingReview({ runId: data.run_id, ...data.review });
+      setTimeout(() => {
+        setLogs(prev => [...prev, "[System] Run paused: consolidated review awaiting your decision."]);
+        setIsRunning(false);
+      }, reasoningLog.length * 400);
+    } else {
+      setPendingReview(null);
+      setTimeout(() => setIsRunning(false), reasoningLog.length * 400);
+    }
+
+    // Refresh from the store so status flips (approved/superseded) show too.
+    await loadArtifacts();
+    const created = [...(data.artifacts_created || []), ...(data.artifacts_updated || [])];
+    if (created.length > 0) {
+      setSelectedArtifact(mapArtifact(created[created.length - 1]));
+    }
+  };
 
   const triggerAgentLoop = async () => {
     if (!prompt.trim()) return;
-    
+
     setIsRunning(true);
     setLogs(prev => [...prev, `[USER_REQUEST]: ${prompt}`, "Initializing planning loop..."]);
-    
+
     try {
       // v0 request/response shape: natural-language request in; run result out
       // (artifacts created/updated + the plan and reasoning that produced them).
-      const response = await fetch(`${import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000'}/api/v1/runs`, {
+      const response = await fetch(`${API_BASE}/api/v1/runs`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_API_BEARER_TOKEN || ''}`,
-        },
+        headers: API_HEADERS,
         body: JSON.stringify({ request: prompt, llm_provider: llmProvider }),
       });
 
@@ -93,84 +136,33 @@ export default function App() {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
 
-      const data = await response.json();
-
-      const reasoningLog: string[] = data.reasoning_log || [];
-      reasoningLog.forEach((logLine: string, index: number) => {
-        setTimeout(() => {
-          setLogs(prev => [...prev, `[Agent] ${logLine}`]);
-        }, index * 400);
-      });
-
-      const created = [...(data.artifacts_created || []), ...(data.artifacts_updated || [])];
-      if (created.length > 0) {
-        const mapped: Artifact[] = created.map((art: any) => ({
-          id: art.row_id,
-          type: art.type,
-          version: art.version,
-          status: art.status,
-          depends_on: (art.depends_on || []).map((d: any) => `${d.lineage_id}@v${d.version}`),
-          created_by_tool: art.created_by?.actor_id ?? 'unknown',
-          reasoning: art.reasoning,
-          content: art.content,
-        }));
-        setTimeout(() => {
-          setArtifacts(prev => {
-            const updated = [...prev];
-            mapped.forEach((newArt) => {
-              if (!updated.some(item => item.id === newArt.id)) {
-                updated.unshift(newArt);
-              }
-            });
-            return updated;
-          });
-          setSelectedArtifact(mapped[0]);
-          setLogs(prev => [...prev, "Memory updated. Output generated successfully."]);
-          setIsRunning(false);
-        }, reasoningLog.length * 400);
-      } else {
-        setTimeout(() => {
-          setIsRunning(false);
-        }, 1000);
-      }
-      
+      await processRunResult(await response.json());
     } catch (err) {
       console.error(err);
-      setLogs(prev => [...prev, `[ERROR] Failed to connect to FastAPI backend: ${(err as Error).message}`, "Operating in fallback simulation mode..."]);
-      
-      // Simulated fallback mode when API server is not running
-      setTimeout(() => {
-        setLogs(prev => [...prev, "[Agent] Planner node activated.", "[Agent] Generating plan for request: " + prompt]);
-      }, 500);
-      
-      setTimeout(() => {
-        setLogs(prev => [...prev, "[Agent] Plan generated: [{'tool': 'generate_persona', 'args': {'project_description': ...}}]", "[Agent] Executing step 1: generate_persona"]);
-      }, 1500);
-      
-      setTimeout(() => {
-        const fallbackId = `art_persona_fallback_${Math.random().toString(36).substr(2, 9)}`;
-        const fallbackArtifact: Artifact = {
-          id: fallbackId,
-          type: "persona",
-          version: 1,
-          status: "draft",
-          depends_on: [],
-          created_by_tool: "generate_persona",
-          reasoning: `Simulated fallback generation for task: "${prompt}"`,
-          content: {
-            name: "Devon Lane",
-            role: "Enterprise IT Lead",
-            demographics: { age: 41, tech_savviness: "Expert" },
-            goals: ["Streamline developer onboarding for external APIs", "Enforce strict security/access controls"],
-            frustrations: ["Scattered API key documentation", "No self-service portal for developers"]
-          }
-        };
-        
-        setArtifacts(prev => [fallbackArtifact, ...prev]);
-        setSelectedArtifact(fallbackArtifact);
-        setLogs(prev => [...prev, `[Agent] Successfully generated artifact: ${fallbackId}`, "Memory updated. Loop terminated."]);
-        setIsRunning(false);
-      }, 3000);
+      setLogs(prev => [...prev, `[ERROR] Run failed: ${(err as Error).message}`]);
+      setIsRunning(false);
+    }
+  };
+
+  const resolveReview = async (decision: 'approve' | 'reject') => {
+    if (!pendingReview) return;
+    setIsRunning(true);
+    setLogs(prev => [...prev, `[USER_DECISION]: ${decision} the staged change (run ${pendingReview.runId})`]);
+    try {
+      const response = await fetch(`${API_BASE}/api/v1/runs/${pendingReview.runId}/resume`, {
+        method: 'POST',
+        headers: API_HEADERS,
+        body: JSON.stringify({ decision }),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      setPendingReview(null);
+      await processRunResult(await response.json());
+    } catch (err) {
+      console.error(err);
+      setLogs(prev => [...prev, `[ERROR] Resume failed: ${(err as Error).message}`]);
+      setIsRunning(false);
     }
   };
 
@@ -186,18 +178,25 @@ export default function App() {
     return art.type.replace(/_/g, ' ');
   };
 
-  const approveArtifact = (id: string) => {
-    setArtifacts(prev => prev.map(art => {
-      if (art.id === id) {
-        const updated = { ...art, status: 'approved' };
-        if (selectedArtifact?.id === id) {
-          setSelectedArtifact(updated);
-        }
-        return updated;
+  const approveArtifact = async (id: string) => {
+    try {
+      // The transactional approval action (§5.2.2) — the store flips the
+      // previous approved version to superseded in the same transaction.
+      const response = await fetch(`${API_BASE}/api/v1/artifacts/${id}/approve`, {
+        method: 'POST',
+        headers: API_HEADERS,
+      });
+      if (!response.ok) {
+        const detail = await response.json().catch(() => null);
+        throw new Error(detail?.detail || `HTTP ${response.status}`);
       }
-      return art;
-    }));
-    setLogs(prev => [...prev, `[System] Artifact ${id} approved.`]);
+      const approved = mapArtifact(await response.json());
+      setSelectedArtifact(approved);
+      await loadArtifacts();
+      setLogs(prev => [...prev, `[System] Artifact ${id} approved (previous version superseded).`]);
+    } catch (err) {
+      setLogs(prev => [...prev, `[ERROR] Approval failed: ${(err as Error).message}`]);
+    }
   };
 
   return (
@@ -332,8 +331,67 @@ export default function App() {
               </section>
             </div>
 
-            {/* Right Column: Artifact Details Panel */}
+            {/* Right Column: Consolidated Review (when paused) + Artifact Details */}
             <div className="col-right">
+              {pendingReview && (
+                <section className="section-box glass" style={{ marginBottom: '1rem', border: '1px solid var(--accent, #a78bfa)' }}>
+                  <h2 className="section-title">
+                    <GitBranch size={18} className="text-purple" /> Consolidated Review — Run Paused
+                  </h2>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', fontSize: '0.9rem' }}>
+                    <div>
+                      <strong>Change:</strong> {pendingReview.change_description}
+                    </div>
+                    <div style={{ color: 'var(--text-secondary)' }}>{pendingReview.review_note}</div>
+                    {pendingReview.diff?.removed_nodes?.length > 0 && (
+                      <div>
+                        <strong>Removed screens/steps:</strong>{' '}
+                        {pendingReview.diff.removed_nodes.join(', ')}
+                      </div>
+                    )}
+                    {pendingReview.needs_review.length > 0 && (
+                      <div>
+                        <strong>Needs your call ({pendingReview.needs_review.length}):</strong>
+                        <ul style={{ margin: '0.25rem 0 0 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                          {pendingReview.needs_review.map((item: any) => (
+                            <li key={item.row_id}>
+                              <code>{item.type}</code> ({item.relation}) — {item.review_reason}
+                              {item.orphaned_cases?.length > 0 && (
+                                <ul style={{ margin: '0.15rem 0 0 1.25rem', color: 'var(--text-secondary)' }}>
+                                  {item.orphaned_cases.map((c: any) => (
+                                    <li key={c.case_id}>
+                                      {c.case_id} "{c.title}" → orphaned nodes: {c.orphaned_nodes.join(', ')}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <div>
+                      <strong>Auto-updates ({pendingReview.auto_resolved.length}):</strong>{' '}
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        {pendingReview.auto_resolved.map((a: any) => a.type).join(', ') || 'none'}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.25rem' }}>
+                      <button className="action-btn" disabled={isRunning} onClick={() => resolveReview('approve')}>
+                        <Check size={14} /> Approve Change
+                      </button>
+                      <button
+                        className="action-btn"
+                        style={{ background: 'transparent', border: '1px solid var(--text-muted)' }}
+                        disabled={isRunning}
+                        onClick={() => resolveReview('reject')}
+                      >
+                        <X size={14} /> Reject
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              )}
               <section className="section-box glass" style={{ height: '100%' }}>
                 <h2 className="section-title">
                   <Database size={18} /> Active Memory Viewer

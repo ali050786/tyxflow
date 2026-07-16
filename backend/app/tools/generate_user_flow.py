@@ -54,6 +54,14 @@ EDGE_KINDS = {"primary", "branch", "cancel", "back", "error"}
 NODE_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 
+REVISE_SYSTEM_ADDENDUM = """
+You are REVISING the existing flow provided in the context (type user_flow),
+per the request — this is a staged change to existing state, not new work.
+Reuse the existing node ids verbatim for every step that survives the change;
+only removed steps disappear and only genuinely new steps get new ids. Stable
+ids are what lets the diff engine tell a removed screen from a renamed one."""
+
+
 class GenerateUserFlowInput(BaseModel):
     flow_description: str = Field(..., description="The task path to design, e.g. 'customer registration from account selection to confirmation'.")
     story_row_ids: Optional[List[str]] = Field(
@@ -61,6 +69,19 @@ class GenerateUserFlowInput(BaseModel):
         description="row_ids of user_story artifacts produced earlier in THIS "
                     "run to build on (drafts allowed). Leave empty to use the "
                     "latest approved user stories automatically.",
+    )
+    revise: bool = Field(
+        False,
+        description="Set true when the request CHANGES an existing flow "
+                    "(cut/reduce/modify/redesign) rather than designing a new "
+                    "one. The output is staged as the next draft version of "
+                    "the existing lineage, ready for run_diff_analysis.",
+    )
+    revise_lineage_id: Optional[str] = Field(
+        None,
+        description="lineage_id of the flow to revise. Optional when revise "
+                    "is true and exactly one approved flow exists in scope; "
+                    "required (from the error's candidate list) otherwise.",
     )
 
 
@@ -73,6 +94,10 @@ class GenerateUserFlowTool(UXTool):
 
     def execute(self, inputs: Dict[str, Any], ctx: ToolContext) -> dict:
         validated = self.input_schema(**inputs)
+
+        base_flow = None
+        if validated.revise or validated.revise_lineage_id:
+            base_flow = self._resolve_revision_base(validated.revise_lineage_id, ctx)
 
         if validated.story_row_ids:
             story_rows = store.get_rows(validated.story_row_ids)
@@ -93,18 +118,21 @@ class GenerateUserFlowTool(UXTool):
         )
         context_rows = story_rows + rule_rows
 
+        prompt_rows = ([base_flow] if base_flow else []) + context_rows
         user_prompt = (
-            f"Flow to design: {validated.flow_description}\n"
+            f"Flow to {'revise' if base_flow else 'design'}: "
+            f"{validated.flow_description}\n"
             + (
-                "\n".join(context_block(r) for r in context_rows)
-                if context_rows
+                "\n".join(context_block(r) for r in prompt_rows)
+                if prompt_rows
                 else "(no user-story or business-rule context found)"
             )
         )
 
+        system_prompt = FLOW_SYSTEM_PROMPT + (REVISE_SYSTEM_ADDENDUM if base_flow else "")
         content = ctx.llm.chat_json(
             [
-                {"role": "system", "content": FLOW_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             usage=ctx.usage,
@@ -113,7 +141,13 @@ class GenerateUserFlowTool(UXTool):
         validate_flow(content)
 
         reasoning = (
-            f"Generated user flow '{content['name']}' "
+            (
+                f"Staged revision of flow lineage {base_flow['lineage_id']} "
+                f"(revising approved v{base_flow['version']}; existing node "
+                f"ids kept stable for the diff engine). "
+                if base_flow else ""
+            )
+            + f"Generated user flow '{content['name']}' "
             f"({len(content['nodes'])} nodes, {len(content['edges'])} edges, "
             f"branch kinds: {sorted({e['kind'] for e in content['edges']})}). "
             + (
@@ -134,10 +168,47 @@ class GenerateUserFlowTool(UXTool):
             brand_id=ctx.brand_id,
             type=UXArtifactType.USER_FLOW.value,
             content=content,
+            # A revision never pins its own predecessor: parent_version_id
+            # records that lineage, and a self-pin would mark the new version
+            # stale the moment it is approved.
             depends_on=pin(context_rows),
             created_by={"actor_type": "tool", "actor_id": self.name},
             reasoning=reasoning,
+            lineage_id=base_flow["lineage_id"] if base_flow else None,
         )
+
+    @staticmethod
+    def _resolve_revision_base(revise_lineage_id: Optional[str], ctx: ToolContext) -> dict:
+        """The approved flow a revision stages against. Unambiguous cases
+        resolve automatically; ambiguity comes back as a candidate list the
+        planner can retry with."""
+        approved = store.latest_approved(
+            ctx.design_system_id, ctx.brand_id, types=["user_flow"]
+        )
+        if revise_lineage_id:
+            match = [r for r in approved if str(r["lineage_id"]) == str(revise_lineage_id)]
+            if not match:
+                raise ValueError(
+                    f"no approved user_flow with lineage_id {revise_lineage_id} "
+                    "— revisions stage against an approved version"
+                )
+            return match[0]
+        if not approved:
+            raise ValueError(
+                "revise requested but no approved user_flow exists in scope — "
+                "nothing to revise; design a new flow instead (revise=false)"
+            )
+        if len(approved) > 1:
+            candidates = [
+                {"lineage_id": str(r["lineage_id"]),
+                 "name": r["content"].get("name", "(unnamed)")}
+                for r in approved
+            ]
+            raise ValueError(
+                "revise requested but multiple approved flows exist — pass "
+                f"revise_lineage_id explicitly. Candidates: {candidates}"
+            )
+        return approved[0]
 
 
 def validate_flow(content: dict) -> None:

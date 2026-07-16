@@ -33,7 +33,11 @@ class Settings(BaseSettings):
     # Loop safety rails (Technical Document §3) — built in Phase 1, not retrofitted.
     RUN_RECURSION_LIMIT: int = 25
     RUN_MAX_TOKENS: int = 200_000       # cumulative tokens per run
-    RUN_TIMEOUT_SECONDS: float = 180.0  # wall clock per run
+    RUN_TIMEOUT_SECONDS: float = 420.0  # wall clock per run (fits full Claude chains)
+
+    # Blast-radius heuristic (Phase 4): an impact set larger than this pauses
+    # for consolidated review even if every item is mechanically resolvable.
+    DIFF_REVIEW_IMPACT_THRESHOLD: int = 4
 
     # Neon Postgres — the single store for everything persistent:
     # artifacts, pgvector embeddings, LangGraph checkpoints.

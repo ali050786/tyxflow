@@ -92,6 +92,23 @@ def latest_approved(design_system_id, brand_id=None, types: list[str] | None = N
             return [dict(r) for r in cur.fetchall()]
 
 
+def list_artifacts(design_system_id, statuses: list[str] | None = None,
+                   limit: int = 500) -> list[dict]:
+    """All rows for a design system (every brand — the workspace shows the
+    whole artifact tree), newest first. Optional status filter."""
+    query = f"SELECT {COLUMNS} FROM artifacts WHERE design_system_id = %s"
+    params: list = [design_system_id]
+    if statuses:
+        query += " AND status = ANY(%s)"
+        params.append(statuses)
+    query += " ORDER BY created_at DESC LIMIT %s"
+    params.append(limit)
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(query, params)
+            return [dict(r) for r in cur.fetchall()]
+
+
 def get_rows(row_ids: list) -> list[dict]:
     """Fetch specific rows by row_id, any status — the §5.2.3 escape hatch
     ("unless a request explicitly targets a draft"), used when the planner
@@ -130,6 +147,23 @@ def get_row(row_id) -> dict | None:
             cur.execute(f"SELECT {COLUMNS} FROM artifacts WHERE row_id = %s", (row_id,))
             row = cur.fetchone()
             return dict(row) if row else None
+
+
+def reject(row_id) -> dict:
+    """Flip a draft/in_review row to rejected (terminal). Allowed as a plain
+    status transition by the immutability trigger — unlike approved/
+    superseded, which only approve_artifact() may set."""
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                f"UPDATE artifacts SET status = 'rejected' WHERE row_id = %s "
+                f"RETURNING {COLUMNS}",
+                (row_id,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise ValueError(f"artifact {row_id} not found")
+            return dict(row)
 
 
 def approve(row_id) -> dict:

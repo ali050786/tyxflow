@@ -46,7 +46,15 @@ class ArtifactOut(BaseModel):
     content: Dict[str, Any]
     depends_on: List[Dict[str, Any]] = Field(default_factory=list)
     created_by: Dict[str, str]
-    reasoning: str
+    reasoning: Optional[str] = None
+
+
+class ResumeRequest(BaseModel):
+    """The human's batched call on a paused run's consolidated review."""
+    decision: Literal["approve", "reject"]
+    notes: Optional[str] = Field(
+        None, description="Optional context for the why-trail."
+    )
 
 
 class RunResult(BaseModel):
@@ -60,3 +68,7 @@ class RunResult(BaseModel):
     artifacts_created: List[ArtifactOut] = Field(default_factory=list)
     artifacts_updated: List[ArtifactOut] = Field(default_factory=list)
     reasoning_log: List[str] = Field(default_factory=list)
+    # Set only when status is awaiting_review: the one consolidated review —
+    # what auto-updates, what needs the human's call. Resume the run with
+    # POST /runs/{run_id}/resume.
+    review: Optional[Dict[str, Any]] = None

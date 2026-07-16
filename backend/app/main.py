@@ -7,8 +7,10 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
+from typing import List, Optional
+
 from app.agents import graph as agent_graph
-from app.api.schemas import ArtifactOut, PlanStep, RunRequest, RunResult
+from app.api.schemas import ArtifactOut, PlanStep, ResumeRequest, RunRequest, RunResult
 from app.core.config import settings
 from app.core.llm import LLMNotConfigured
 from app.core.security import BearerTokenMiddleware
@@ -67,23 +69,67 @@ def create_run(request: Request, payload: RunRequest) -> RunResult:
         logger.exception("run %s failed", run_id)  # keep the traceback in the log
         raise HTTPException(status_code=500, detail=str(exc))
 
+    return _run_result(run_id, payload.request, design_system_id, brand_id, final)
+
+
+@app.post(f"{settings.API_V1_STR}/runs/{{run_id}}/resume", response_model=RunResult)
+@limiter.limit("30/minute")
+def resume_run(request: Request, run_id: uuid.UUID, payload: ResumeRequest) -> RunResult:
+    """Resume a run paused at its consolidated review (Phase 4): the human's
+    batched approve/reject re-enters the loop at the interrupt() point on the
+    checkpointer and the run continues to completion."""
+    try:
+        final = agent_graph.resume_run(
+            run_id, {"decision": payload.decision, "notes": payload.notes}
+        )
+    except ValueError as exc:
+        code = 404 if "not found" in str(exc) else 409
+        raise HTTPException(status_code=code, detail=str(exc))
+    except Exception as exc:
+        logger.exception("resume of run %s failed", run_id)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    return _run_result(
+        run_id, final.get("user_request", ""),
+        uuid.UUID(final["design_system_id"]),
+        uuid.UUID(final["brand_id"]) if final.get("brand_id") else None,
+        final,
+    )
+
+
+def _run_result(run_id, request_text, design_system_id, brand_id, final) -> RunResult:
     reasoning_log = list(final["logs"])
     if final.get("termination_reason"):
         reasoning_log.append(f"Terminated: {final['termination_reason']}")
     if final.get("summary"):
         reasoning_log.append(f"Summary: {final['summary']}")
 
+    status = final["status"] if final["status"] != "in_progress" else "failed"
     return RunResult(
         run_id=run_id,
-        request=payload.request,
+        request=request_text,
         design_system_id=design_system_id,
         brand_id=brand_id,
-        status=final["status"] if final["status"] != "in_progress" else "failed",
+        status=status,
         plan=[PlanStep(**step) for step in final["plan"]],
         artifacts_created=[ArtifactOut(**row) for row in final["artifact_rows"]],
         artifacts_updated=[],
         reasoning_log=reasoning_log,
+        review=final.get("pending_review") if status == "awaiting_review" else None,
     )
+
+
+@app.get(f"{settings.API_V1_STR}/artifacts", response_model=List[ArtifactOut])
+@limiter.limit("60/minute")
+def list_artifacts(request: Request, design_system_id: Optional[uuid.UUID] = None,
+                   status: Optional[str] = None) -> List[ArtifactOut]:
+    """The artifact workspace's read path: every row for the design system
+    (all brands), newest first — so the UI shows the real store, not mocks."""
+    rows = artifact_store.list_artifacts(
+        design_system_id or SYNTH_DESIGN_SYSTEM_ID,
+        statuses=[status] if status else None,
+    )
+    return [ArtifactOut(**row) for row in rows]
 
 
 @app.post(f"{settings.API_V1_STR}/artifacts/{{row_id}}/approve", response_model=ArtifactOut)

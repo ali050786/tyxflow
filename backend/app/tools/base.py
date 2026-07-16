@@ -31,6 +31,7 @@ class UXArtifactType(str, Enum):
     USER_FLOW = "user_flow"
     IA_DECISION = "ia_decision"
     EDGE_CASE = "edge_case"
+    IMPACT_ANALYSIS = "impact_analysis"
     WIREFRAME = "wireframe"
     BUSINESS_RULE = "business_rule"
     RESEARCH_FINDING = "research_finding"

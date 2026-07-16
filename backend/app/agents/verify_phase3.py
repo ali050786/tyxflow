@@ -194,8 +194,10 @@ def run_mock(graph):
     print("\n— Registry: five tools live —")
     expected = ["generate_persona", "generate_user_stories", "generate_user_flow",
                 "generate_ia", "generate_edge_cases"]
-    check("TOOL_REGISTRY holds exactly the five tools",
-          list(agent_graph.TOOL_REGISTRY) == expected, str(list(agent_graph.TOOL_REGISTRY)))
+    # Later phases add tools (Phase 4: run_diff_analysis); the Phase 3
+    # criterion is that these five lead the registry, not that they are alone.
+    check("TOOL_REGISTRY holds the five Phase 3 tools, in order",
+          list(agent_graph.TOOL_REGISTRY)[:5] == expected, str(list(agent_graph.TOOL_REGISTRY)))
 
     # An approved flow for the tools to consume, created via normal operation.
     flow = store.insert_artifact(
