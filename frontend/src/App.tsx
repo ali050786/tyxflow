@@ -61,6 +61,7 @@ const INITIAL_ARTIFACTS: Artifact[] = [
 
 export default function App() {
   const [prompt, setPrompt] = useState('');
+  const [llmProvider, setLlmProvider] = useState('groq');
   const [isRunning, setIsRunning] = useState(false);
   const [logs, setLogs] = useState<string[]>([
     "System status: Ready.",
@@ -85,7 +86,7 @@ export default function App() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${import.meta.env.VITE_API_BEARER_TOKEN || ''}`,
         },
-        body: JSON.stringify({ request: prompt }),
+        body: JSON.stringify({ request: prompt, llm_provider: llmProvider }),
       });
 
       if (!response.ok) {
@@ -173,6 +174,18 @@ export default function App() {
     }
   };
 
+  // Display label for any artifact type. Content shape varies by type
+  // (persona/flow/IA have `name`, story sets have `feature`, the legacy
+  // mock story has `story`) — never assume a field exists, a missing one
+  // must not crash the whole tree.
+  const artifactLabel = (art: Artifact): string => {
+    const c: any = art.content || {};
+    if (typeof c.name === 'string' && c.name) return c.name;
+    if (typeof c.feature === 'string' && c.feature) return c.feature;
+    if (typeof c.story === 'string' && c.story) return c.story.substring(0, 30) + '...';
+    return art.type.replace(/_/g, ' ');
+  };
+
   const approveArtifact = (id: string) => {
     setArtifacts(prev => prev.map(art => {
       if (art.id === id) {
@@ -253,7 +266,18 @@ export default function App() {
                       onKeyDown={(e) => e.key === 'Enter' && triggerAgentLoop()}
                       disabled={isRunning}
                     />
-                    <button 
+                    <select
+                      className="provider-select"
+                      value={llmProvider}
+                      onChange={(e) => setLlmProvider(e.target.value)}
+                      disabled={isRunning}
+                      title="LLM provider for this run"
+                    >
+                      <option value="groq">Groq</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="anthropic">Claude</option>
+                    </select>
+                    <button
                       className="action-btn"
                       onClick={triggerAgentLoop}
                       disabled={isRunning || !prompt.trim()}
@@ -292,7 +316,7 @@ export default function App() {
                       <div className="artifact-info">
                         <div className="artifact-name" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                           {art.type === 'persona' ? <User size={16} /> : <FileText size={16} />}
-                          {art.content.name || art.content.story.substring(0, 30) + '...'}
+                          {artifactLabel(art)}
                         </div>
                         <div className="artifact-meta">
                           <span>ID: {art.id}</span>
@@ -317,7 +341,7 @@ export default function App() {
                 {selectedArtifact ? (
                   <div className="details-panel">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <h3>{selectedArtifact.content.name || "User Story / Requirement"}</h3>
+                      <h3>{artifactLabel(selectedArtifact)}</h3>
                       {selectedArtifact.status === 'draft' && (
                         <button 
                           className="action-btn"
@@ -365,7 +389,7 @@ export default function App() {
               {artifacts.map(art => (
                 <div key={art.id} className="glass" style={{ padding: '1rem', borderRadius: 'var(--radius-sm)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
-                    <strong>{art.content.name || art.content.story}</strong>
+                    <strong>{artifactLabel(art)}</strong>
                     <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'flex', gap: '1rem', marginTop: '0.25rem' }}>
                       <span>ID: {art.id}</span>
                       <span>Type: {art.type}</span>

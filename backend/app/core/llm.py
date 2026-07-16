@@ -1,23 +1,29 @@
 """LLM client for the planning loop and tools.
 
-Provider strategy (Technical Document §8, locked for Phase 0-3): OpenRouter
-free models + Groq for harness/plumbing testing, both via their
-OpenAI-compatible chat-completions APIs. Claude is reserved for output-quality
-testing and is deliberately not wired into the loop here.
+Provider strategy (Technical Document §8): three selectable providers —
+Groq and OpenRouter (free harness tiers, OpenAI-compatible APIs) and
+Claude via the official Anthropic SDK (the quality/production provider,
+default model Haiku 4.5 for cost efficiency). The user picks the provider
+per run from the UI dropdown; `LLM_PROVIDER=auto` (the default when none
+is picked) prefers the free tiers and never silently spends Claude budget.
 
-Free tiers rate-limit: 429s are expected and handled with backoff rather than
-treated as failures (§7 gotchas).
+Free tiers rate-limit: 429s are retried with backoff (§7 gotchas). There is
+deliberately no cross-provider fallback — provider choice is explicit.
 """
 import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
 
 from app.core.config import settings
 from app.core.tracing import openai_client_class
 
 logger = logging.getLogger(__name__)
+
+# Claude's cost-efficiency model: $1/M input, $5/M output — well suited to
+# the loop's structured-JSON planner and tool calls.
+ANTHROPIC_DEFAULT_MODEL = "claude-haiku-4-5"
+ANTHROPIC_MAX_TOKENS = 8192
 
 PROVIDERS = {
     "groq": {
@@ -28,7 +34,14 @@ PROVIDERS = {
     "openrouter": {
         "base_url": "https://openrouter.ai/api/v1",
         "api_key": lambda: settings.OPENROUTER_API_KEY,
-        "default_model": "meta-llama/llama-3.3-70b-instruct:free",
+        # OpenRouter's auto-router: picks whichever free model is available.
+        "default_model": "openrouter/free",
+    },
+    "anthropic": {
+        # Official Anthropic SDK, not an OpenAI-compatible shim.
+        "base_url": None,
+        "api_key": lambda: settings.ANTHROPIC_API_KEY,
+        "default_model": ANTHROPIC_DEFAULT_MODEL,
     },
 }
 
@@ -38,6 +51,8 @@ class LLMNotConfigured(RuntimeError):
 
 
 def resolve_provider() -> str:
+    """The provider used when a run doesn't pick one: free tiers only.
+    Claude is never chosen implicitly — it costs real money."""
     if settings.LLM_PROVIDER != "auto":
         return settings.LLM_PROVIDER
     if settings.GROQ_API_KEY:
@@ -46,44 +61,55 @@ def resolve_provider() -> str:
         return "openrouter"
     raise LLMNotConfigured(
         "No LLM provider configured: set GROQ_API_KEY or OPENROUTER_API_KEY "
-        "in backend/.env (Phase 0-3 harness providers, Technical Document §8)."
+        "in backend/.env (Technical Document §8)."
     )
 
 
-@dataclass
 class UsageTracker:
     """Cumulative token usage for one run — the token half of the per-run
     budget rail (§3). The loop checks it between steps; Langfuse records the
     same numbers per generation for cost/latency visibility."""
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    calls: int = 0
-    models: set = field(default_factory=set)
+
+    def __init__(self):
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.calls = 0
+        self.models: set = set()
 
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
 
-    def record(self, usage, model: str) -> None:
+    def record(self, prompt_tokens: int, completion_tokens: int, model: str) -> None:
         self.calls += 1
         self.models.add(model)
-        if usage is not None:
-            self.prompt_tokens += usage.prompt_tokens or 0
-            self.completion_tokens += usage.completion_tokens or 0
+        self.prompt_tokens += prompt_tokens or 0
+        self.completion_tokens += completion_tokens or 0
 
 
 class LLMClient:
     def __init__(self, provider: str | None = None, model: str | None = None):
         name = provider or resolve_provider()
         if name not in PROVIDERS:
-            raise LLMNotConfigured(f"Unknown LLM_PROVIDER '{name}' (groq|openrouter|auto).")
+            raise LLMNotConfigured(
+                f"Unknown LLM provider '{name}' (groq|openrouter|anthropic|auto)."
+            )
         spec = PROVIDERS[name]
         api_key = spec["api_key"]()
         if not api_key:
-            raise LLMNotConfigured(f"{name} selected but its API key is not set in backend/.env.")
+            raise LLMNotConfigured(
+                f"Provider '{name}' selected but its API key is not set in backend/.env."
+            )
         self.provider = name
-        self.model = model or settings.LLM_MODEL or spec["default_model"]
-        self._client = openai_client_class()(api_key=api_key, base_url=spec["base_url"])
+        if name == "anthropic":
+            import anthropic
+            self.model = model or ANTHROPIC_DEFAULT_MODEL
+            self._client = anthropic.Anthropic(api_key=api_key)
+        else:
+            self.model = model or settings.LLM_MODEL or spec["default_model"]
+            self._client = openai_client_class()(
+                api_key=api_key, base_url=spec["base_url"]
+            )
 
     def chat_json(
         self,
@@ -95,6 +121,13 @@ class LLMClient:
     ) -> dict:
         """One chat call expected to return a JSON object. Retries on 429
         with backoff; tolerates models that wrap JSON in code fences."""
+        if self.provider == "anthropic":
+            return self._chat_json_anthropic(messages, usage, max_retries)
+        return self._chat_json_openai_compatible(
+            messages, usage, temperature, max_retries
+        )
+
+    def _chat_json_openai_compatible(self, messages, usage, temperature, max_retries) -> dict:
         from openai import RateLimitError
 
         delay = 2.0
@@ -113,8 +146,40 @@ class LLMClient:
                 logger.warning("429 from %s, retrying in %.0fs", self.provider, delay)
                 time.sleep(delay)
                 delay *= 2
-        usage.record(response.usage, self.model)
+        if response.usage is not None:
+            usage.record(
+                response.usage.prompt_tokens, response.usage.completion_tokens, self.model
+            )
         return extract_json(response.choices[0].message.content)
+
+    def _chat_json_anthropic(self, messages, usage, max_retries) -> dict:
+        import anthropic
+
+        # The Messages API takes the system prompt as its own parameter.
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        chat = [m for m in messages if m["role"] != "system"]
+
+        delay = 2.0
+        for attempt in range(max_retries + 1):
+            try:
+                response = self._client.messages.create(
+                    model=self.model,
+                    max_tokens=ANTHROPIC_MAX_TOKENS,
+                    system=system or anthropic.NOT_GIVEN,
+                    messages=chat,
+                )
+                break
+            except anthropic.RateLimitError:
+                if attempt == max_retries:
+                    raise
+                logger.warning("429 from anthropic, retrying in %.0fs", delay)
+                time.sleep(delay)
+                delay *= 2
+        usage.record(
+            response.usage.input_tokens, response.usage.output_tokens, self.model
+        )
+        text = "".join(b.text for b in response.content if b.type == "text")
+        return extract_json(text)
 
 
 # Verification hook: verify scripts swap in a scripted client so the loop's
@@ -127,8 +192,12 @@ def set_client_override(client) -> None:
     _client_override = client
 
 
-def get_client() -> "LLMClient":
-    return _client_override if _client_override is not None else LLMClient()
+def get_client(provider: str | None = None) -> "LLMClient":
+    """The client for a run. `provider` is the per-run choice from the UI
+    dropdown; None falls back to resolve_provider() (free tiers)."""
+    if _client_override is not None:
+        return _client_override
+    return LLMClient(provider=provider)
 
 
 def extract_json(text: str) -> dict:

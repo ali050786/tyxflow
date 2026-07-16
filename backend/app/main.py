@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request
@@ -17,6 +18,8 @@ from app.db.seed import BRAND_AURABANK, SYNTH_DESIGN_SYSTEM_ID
 # Rate limiting on the public endpoint (Technical Document §9): protects the
 # droplet and the LLM budget from abuse or accidents. Nginx adds a second
 # layer in front (deploy/nginx.conf).
+logger = logging.getLogger(__name__)
+
 limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"])
 
 app = FastAPI(
@@ -56,10 +59,12 @@ def create_run(request: Request, payload: RunRequest) -> RunResult:
     brand_id = payload.brand_id or BRAND_AURABANK
 
     try:
-        final = agent_graph.run(run_id, payload.request, design_system_id, brand_id)
+        final = agent_graph.run(run_id, payload.request, design_system_id, brand_id,
+                                llm_provider=payload.llm_provider)
     except LLMNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except Exception as exc:
+        logger.exception("run %s failed", run_id)  # keep the traceback in the log
         raise HTTPException(status_code=500, detail=str(exc))
 
     reasoning_log = list(final["logs"])

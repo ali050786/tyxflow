@@ -26,6 +26,8 @@ from app.core.config import settings
 from app.core.llm import UsageTracker, get_client
 from app.core.tracing import finish_run_trace, run_trace, step_span
 from app.tools.base import ToolContext, UXTool
+from app.tools.generate_edge_cases import GenerateEdgeCasesTool
+from app.tools.generate_ia import GenerateIATool
 from app.tools.generate_persona import GeneratePersonaTool
 from app.tools.generate_user_flow import GenerateUserFlowTool
 from app.tools.generate_user_stories import GenerateUserStoriesTool
@@ -37,6 +39,8 @@ TOOL_REGISTRY: Dict[str, UXTool] = {
         GeneratePersonaTool(),
         GenerateUserStoriesTool(),
         GenerateUserFlowTool(),
+        GenerateIATool(),
+        GenerateEdgeCasesTool(),
     ]
 }
 
@@ -73,6 +77,7 @@ class AgentState(TypedDict):
     user_request: str
     design_system_id: str
     brand_id: Optional[str]
+    llm_provider: Optional[str]    # per-run choice from the UI dropdown; None = auto
     deadline: float                # epoch seconds; wall-clock rail
     prompt_tokens: int             # cumulative; token rail
     completion_tokens: int
@@ -141,7 +146,9 @@ def planner_node(state: AgentState) -> AgentState:
     usage = UsageTracker()
     try:
         with step_span("planner", input={"steps_so_far": len(history)}):
-            decision = get_client().chat_json(messages, usage=usage, name="planner")
+            decision = get_client(state.get("llm_provider")).chat_json(
+                messages, usage=usage, name="planner"
+            )
     except Exception as exc:
         logger.exception("planner LLM call failed")
         return {
@@ -198,7 +205,7 @@ def executor_node(state: AgentState) -> AgentState:
     tool = TOOL_REGISTRY[step["tool"]]
     usage = UsageTracker()
     ctx = ToolContext(
-        llm=get_client(),
+        llm=get_client(state.get("llm_provider")),
         usage=usage,
         design_system_id=state["design_system_id"],
         brand_id=state["brand_id"],
@@ -273,7 +280,8 @@ def get_graph():
     return _compiled
 
 
-def run(run_id, user_request: str, design_system_id, brand_id=None, graph=None) -> AgentState:
+def run(run_id, user_request: str, design_system_id, brand_id=None, graph=None,
+        llm_provider: Optional[str] = None) -> AgentState:
     """Execute one traced, checkpointed, budget-railed run of the loop."""
     graph = graph or get_graph()
     config = {
@@ -284,6 +292,7 @@ def run(run_id, user_request: str, design_system_id, brand_id=None, graph=None) 
         "user_request": user_request,
         "design_system_id": str(design_system_id),
         "brand_id": str(brand_id) if brand_id else None,
+        "llm_provider": llm_provider,
         "deadline": time.monotonic() + settings.RUN_TIMEOUT_SECONDS,
         "prompt_tokens": 0,
         "completion_tokens": 0,
@@ -300,6 +309,7 @@ def run(run_id, user_request: str, design_system_id, brand_id=None, graph=None) 
     with run_trace(run_id, user_request, metadata={
         "design_system_id": str(design_system_id),
         "brand_id": str(brand_id) if brand_id else None,
+        "llm_provider": llm_provider or "auto",
     }) as span:
         try:
             final = graph.invoke(initial, config)

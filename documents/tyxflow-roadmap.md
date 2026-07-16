@@ -121,12 +121,18 @@ Goal: force the planner to make real choices between tools; first genuine test o
 
 Goal: prove on-demand subagent dispatch; bring IA and edge cases online (edge cases deliberately early: first-class taxonomy category, not polish).
 
-- [ ] Add `generate_ia`, consuming the user flow
-- [ ] Add `generate_edge_cases`: reads flow + IA, enumerates system states (empty, error, loading, permission-denied, first-time vs. returning, partial completion, timeout, concurrent-edit, boundary, offline) as its own versioned artifact type, `depends_on`-linked to the flow it covers
-- [ ] Implement one on-demand subagent dispatch from within a tool call (e.g., deep research synthesis), not a pre-wired stage
-- [ ] Confirm the main loop's context stays clean when the subagent handles the heavy sub-task
+- [x] Add `generate_ia`, consuming the user flow → `backend/app/tools/generate_ia.py`: validated navigation tree (unique snake_case ids) plus a mandatory rationale naming the organising principle chosen and the alternative rejected — IA is a decision record, not a sketch
+- [x] Add `generate_edge_cases`: reads flow + IA, enumerates system states (empty, error, loading, permission-denied, first-time vs. returning, partial completion, timeout, concurrent-edit, boundary, offline) as its own versioned artifact type, `depends_on`-linked to the flow it covers → `backend/app/tools/generate_edge_cases.py`; the ten categories are a hard vocabulary, ≥5 distinct categories required, and every case must reference real flow nodes
+- [x] Implement one on-demand subagent dispatch from within a tool call (e.g., deep research synthesis), not a pre-wired stage → `dispatch_subagent()` in `backend/app/agents/subagent.py`; `generate_edge_cases` dispatches a `flow_state_analysis` subagent (isolated LLM context, exhaustive per-node state inventory), then synthesizes the artifact from its output. Traced as its own span; tokens count against the run budget
+- [x] Confirm the main loop's context stays clean when the subagent handles the heavy sub-task → proven with a marker planted in the subagent's raw output: it reached the dispatching tool's synthesis call but never appeared in any planner message or in the checkpointed run state
 
-**Exit criteria:** five tools live (persona, user stories, user flow, IA, edge cases), planner sequences correctly per request, one subagent dispatch proven.
+**Exit criteria:** five tools live (persona, user stories, user flow, IA, edge cases), planner sequences correctly per request, one subagent dispatch proven. → **fully met**: 19/19 mechanical checks (`python -m app.agents.verify_phase3`, scripted LLM, rolled back) plus 7/7 on a real Groq run (IA → edge cases sequenced, persona/stories/flow correctly skipped, all ten state categories covered live).
+
+### Phase 3 — what we learned / what changed
+
+- **Subagent isolation is a data-flow property, not an infrastructure one.** The minimal honest implementation is an isolated LLM context whose raw output returns only to the dispatching tool; the planner keeps seeing compact row-id observations. Budget and tracing deliberately stay shared (subagent tokens count against the run ceiling and appear as a span). No separate graph or process was needed at this scale.
+- **Tool-boundary validation + the observe loop = live self-correction.** On the real run the model's first IA omitted `children` on a leaf node; validation rejected it pre-insert, the planner read the error observation, retried, and the second attempt passed. Strict contracts don't just protect the store — they give the loop something concrete to recover from. (Cost: one wasted generation; acceptable, kept strict.)
+- **Making the category vocabulary closed did real work.** With the ten §4-category keys as a hard contract, the live model covered all ten unprompted, and "edge cases must span ≥5 distinct categories" turns the taxonomy's "most commonly skipped deliverable" claim into an enforced floor rather than a hope.
 
 ---
 

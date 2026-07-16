@@ -19,6 +19,11 @@ class RunRequest(BaseModel):
     brand_id: Optional[UUID] = Field(
         None, description="Optional brand scope. Null means shared/brand-agnostic work."
     )
+    llm_provider: Optional[Literal["groq", "openrouter", "anthropic"]] = Field(
+        None,
+        description="LLM provider for this run (UI dropdown). Null = auto "
+                    "(free harness tiers; Claude is never chosen implicitly).",
+    )
 
 
 class PlanStep(BaseModel):
