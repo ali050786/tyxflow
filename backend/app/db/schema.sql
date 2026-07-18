@@ -200,3 +200,77 @@ SELECT
         WHERE la.version > (dep ->> 'version')::int
     ) AS stale_dependencies
 FROM artifacts a;
+
+-- ============================================================================
+-- Projects, chat sessions, run history (Requirement: projects-and-chat-sessions)
+--
+-- A project is the container: one design system (1:1 for now), project-wide
+-- artifacts (never session-scoped), and many chat sessions. Chat history is a
+-- durable log for the human to browse — it is NEVER a context source for the
+-- planner (§3). Cross-session continuity falls out of the artifact store for
+-- free, because artifacts are keyed by design_system_id, not by session.
+--
+-- FK order below is load-bearing: projects → chat_sessions → runs →
+-- chat_messages (a message references both its session and, optionally, the
+-- run it triggered).
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS projects (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name              TEXT NOT NULL,
+    -- The one design system this project owns (1:1 for now; schema allows more
+    -- later without rework).
+    design_system_id  UUID NOT NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id  UUID NOT NULL REFERENCES projects (id),
+    -- Auto-generated from the first user message (deterministic truncate),
+    -- set once and never re-titled. NULL until the first message lands.
+    title       TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Bumps on every new message, for sidebar sort order.
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_project ON chat_sessions (project_id);
+
+-- ----------------------------------------------------------------------------
+-- runs: the durable, queryable run record that today does not exist (run_id
+-- lives only as a LangGraph checkpoint key + a Langfuse trace id, neither
+-- meant for product-facing reload). `id` is that exact checkpoint key — it is
+-- supplied by the app, NOT defaulted here. Also the parked-review read path:
+-- GET .../runs?status=awaiting_review reloads a review card lost on refresh.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS runs (
+    id              UUID PRIMARY KEY,   -- = LangGraph run-checkpoint id (app-supplied)
+    project_id      UUID NOT NULL REFERENCES projects (id),
+    session_id      UUID NOT NULL REFERENCES chat_sessions (id),
+    request_text    TEXT NOT NULL,
+    status          TEXT NOT NULL
+        CHECK (status IN ('running', 'completed', 'awaiting_review',
+                          'out_of_budget', 'failed')),
+    -- artifacts_created/updated ids, reasoning log, the review payload if
+    -- paused — enough to redisplay the finished/paused state without
+    -- re-deriving it.
+    result_summary  JSONB,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at     TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_project_status ON runs (project_id, status);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id  UUID NOT NULL REFERENCES chat_sessions (id),
+    role        TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    text        TEXT NOT NULL,
+    -- Set when this message triggered (or reports) a run; NULL otherwise.
+    run_id      UUID REFERENCES runs (id),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_session
+    ON chat_messages (session_id, created_at);

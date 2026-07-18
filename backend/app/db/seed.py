@@ -34,6 +34,12 @@ SYNTH_DESIGN_SYSTEM_ID = fixture_id("design-system/synthetic-v1")
 BRAND_AURABANK = fixture_id("brand/aurabank")
 BRAND_APEXCAPITAL = fixture_id("brand/apexcapital")
 
+# The default project wrapping the seed design system, so nothing currently
+# working breaks when the project container lands (Requirement §4.1). Solo v1
+# has exactly one project; the id is deterministic like every other fixture.
+DEFAULT_PROJECT_ID = fixture_id("project/default")
+DEFAULT_PROJECT_NAME = "AuraBank / ApexCapital Design System"
+
 SEED_ACTOR = {"actor_type": "human", "actor_id": "seed:synthetic-design-system"}
 
 # Lineage ids for every seeded artifact.
@@ -235,6 +241,15 @@ def seed(dsn: str | None = None) -> dict:
     created, skipped = [], []
     with get_connection(dsn) as conn:
         with conn.cursor() as cur:
+            # The default project wrapping the seed design system (§4.1).
+            # Idempotent: re-running leaves the existing row untouched.
+            cur.execute(
+                "INSERT INTO projects (id, name, design_system_id) "
+                "VALUES (%s, %s, %s) ON CONFLICT (id) DO NOTHING",
+                (DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME, SYNTH_DESIGN_SYSTEM_ID),
+            )
+            (created if cur.rowcount else skipped).append("project/default")
+
             for row in artifact_rows():
                 lineage_id = LINEAGE[row["key"]]
                 cur.execute(
@@ -267,6 +282,7 @@ def seed(dsn: str | None = None) -> dict:
 if __name__ == "__main__":
     result = seed()
     print(f"design_system_id: {SYNTH_DESIGN_SYSTEM_ID}")
+    print(f"default project:  {DEFAULT_PROJECT_ID}")
     print(f"brands: aurabank={BRAND_AURABANK}, apexcapital={BRAND_APEXCAPITAL}")
     for key in result["created"]:
         print(f"  seeded + approved: {key}")

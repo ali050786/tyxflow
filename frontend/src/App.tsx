@@ -1,467 +1,373 @@
+/**
+ * TyxFlow — sessions sidebar, chat, artifact workspace (Technical Document §2
+ * + Requirement: projects-and-chat-sessions).
+ *
+ * The sidebar lists a project's chat sessions; the chat is the conversation
+ * with the planning loop for the selected session; the workspace is the
+ * project-wide versioned artifact store. Chat history is durable but is never
+ * fed back to the planner (§3) — a run always grounds itself against the
+ * artifact store, so switching sessions changes only what the human sees.
+ *
+ * Runs are non-streaming (POST /runs returns the finished RunResult), so the
+ * reasoning log is replayed into the running message's activity timeline when
+ * the response lands. On session open, persisted messages are reloaded and a
+ * parked awaiting_review run re-attaches its review card via its run_id.
+ */
+
 import { useCallback, useEffect, useState } from 'react';
+import type { ChatMessage, PendingReview, Project, Session } from './types';
 import {
-  Terminal,
-  Play,
-  Check,
-  X,
-  Layers,
-  Database,
-  RefreshCw,
-  User,
-  FileText,
-  Activity,
-  GitBranch
-} from 'lucide-react';
-import './App.css';
+  createProject, createSession, getArtifacts, getMessages, getParkedRuns,
+  getProjects, getSessions, postApprove, postResume, postRun, renameProject,
+} from './api';
+import { artifactLabel, mapArtifact, toChip } from './artifacts';
+import { ChatPanel } from './components/ChatPanel';
+import { ArtifactWorkspace } from './components/ArtifactWorkspace';
+import { SessionSidebar } from './components/SessionSidebar';
 
-interface Artifact {
-  id: string;
-  type: string;
-  version: number;
-  status: string;
-  depends_on: string[];
-  created_by_tool: string;
-  reasoning: string;
-  content: any;
-}
-
-// The consolidated review a paused run surfaces (Phase 4): what auto-updates,
-// what needs the human's call. One batch, never one-by-one prompts.
-interface PendingReview {
-  runId: string;
-  change_description: string;
-  review_note: string;
-  staged_change: any;
-  diff: any;
-  auto_resolved: any[];
-  needs_review: any[];
-}
-
-const API_BASE = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
-const API_HEADERS = {
-  'Content-Type': 'application/json',
-  'Authorization': `Bearer ${import.meta.env.VITE_API_BEARER_TOKEN || ''}`,
-};
-
-const mapArtifact = (art: any): Artifact => ({
-  id: art.row_id,
-  type: art.type,
-  version: art.version,
-  status: art.status,
-  depends_on: (art.depends_on || []).map((d: any) => `${d.lineage_id}@v${d.version}`),
-  created_by_tool: art.created_by?.actor_id ?? 'unknown',
-  reasoning: art.reasoning,
-  content: art.content,
-});
+let msgSeq = 0;
+const nextId = () => `msg-${Date.now()}-${msgSeq++}`;
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export default function App() {
-  const [prompt, setPrompt] = useState('');
-  const [llmProvider, setLlmProvider] = useState('groq');
-  const [isRunning, setIsRunning] = useState(false);
-  const [logs, setLogs] = useState<string[]>([
-    "System status: Ready.",
-  ]);
-  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
-  const [selectedArtifact, setSelectedArtifact] = useState<Artifact | null>(null);
-  const [activeTab, setActiveTab] = useState('dashboard');
-  const [pendingReview, setPendingReview] = useState<PendingReview | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
-  // The workspace reads the real artifact store, not mocks: a page refresh
-  // shows exactly what is in Neon.
-  const loadArtifacts = useCallback(async () => {
+  const [artifacts, setArtifacts] = useState<ReturnType<typeof mapArtifact>[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [isRunning, setIsRunning] = useState(false);
+  const [provider, setProvider] = useState('groq');
+
+  const activeProject = projects.find(p => p.id === activeProjectId) ?? null;
+  const activeSession = sessions.find(s => s.id === activeSessionId) ?? null;
+  const sessionTitle = activeSession?.title || 'New chat';
+
+  const addMessage = (msg: ChatMessage) => setMessages(prev => [...prev, msg]);
+  const updateMessage = (id: string, patch: Partial<ChatMessage>) =>
+    setMessages(prev => prev.map(m => (m.id === id ? { ...m, ...patch } : m)));
+
+  const loadArtifacts = useCallback(async (designSystemId?: string) => {
     try {
-      const response = await fetch(`${API_BASE}/api/v1/artifacts`, { headers: API_HEADERS });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const rows = await response.json();
+      const rows = await getArtifacts(designSystemId);
       setArtifacts(rows.map(mapArtifact));
-      return rows.length as number;
     } catch (err) {
-      setLogs(prev => [...prev, `[ERROR] Could not load the artifact store: ${(err as Error).message}`]);
-      return null;
+      addMessage({
+        id: nextId(), role: 'assistant', error: true,
+        text: `Could not load the artifact store: ${(err as Error).message}`,
+      });
     }
   }, []);
 
-  useEffect(() => {
-    loadArtifacts().then(count => {
-      if (count !== null) {
-        setLogs(prev => [...prev, `Durable artifact store connected (Neon Postgres): ${count} rows.`]);
-      }
-    });
-  }, [loadArtifacts]);
+  const refreshSessions = useCallback(async (projectId: string) => {
+    try {
+      setSessions(await getSessions(projectId));
+    } catch { /* sidebar refresh is best-effort */ }
+  }, []);
 
-  // Shared handling for a RunResult from POST /runs or POST /runs/{id}/resume.
-  const processRunResult = async (data: any) => {
-    const reasoningLog: string[] = data.reasoning_log || [];
-    reasoningLog.forEach((logLine: string, index: number) => {
-      setTimeout(() => {
-        setLogs(prev => [...prev, `[Agent] ${logLine}`]);
-      }, index * 400);
-    });
+  // Rebuild a session's chat from persisted messages; re-attach the review
+  // card to any assistant message whose run is still parked awaiting_review.
+  const openSession = async (projectId: string, sessionId: string) => {
+    setActiveSessionId(sessionId);
+    setSelectedId(null);
+    try {
+      const [msgs, parked] = await Promise.all([
+        getMessages(sessionId),
+        getParkedRuns(projectId),
+      ]);
+      const reviewByRun = new Map<string, any>(
+        parked.filter(r => r.result_summary?.review).map(r => [r.id, r.result_summary.review]),
+      );
+      setMessages(msgs.map((m: any): ChatMessage => ({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        review: m.role === 'assistant' && m.run_id && reviewByRun.has(m.run_id)
+          ? { runId: m.run_id, ...reviewByRun.get(m.run_id) }
+          : undefined,
+      })));
+    } catch (err) {
+      setMessages([{
+        id: nextId(), role: 'assistant', error: true,
+        text: `Could not load this session: ${(err as Error).message}`,
+      }]);
+    }
+  };
+
+  // Mount: load projects, select the first.
+  useEffect(() => {
+    (async () => {
+      try {
+        const ps = await getProjects();
+        setProjects(ps);
+        if (ps.length > 0) setActiveProjectId(ps[0].id);
+      } catch (err) {
+        addMessage({
+          id: nextId(), role: 'assistant', error: true,
+          text: `Could not load projects: ${(err as Error).message}`,
+        });
+      }
+    })();
+  }, []);
+
+  // Project change: load its sessions + artifacts, open the most recent session.
+  useEffect(() => {
+    if (!activeProject) return;
+    const { id: projectId, design_system_id } = activeProject;
+    (async () => {
+      loadArtifacts(design_system_id);
+      try {
+        const ss = await getSessions(projectId);
+        setSessions(ss);
+        if (ss.length > 0) {
+          openSession(projectId, ss[0].id);
+        } else {
+          setActiveSessionId(null);
+          setMessages([]);
+        }
+      } catch (err) {
+        addMessage({
+          id: nextId(), role: 'assistant', error: true,
+          text: `Could not load sessions: ${(err as Error).message}`,
+        });
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProjectId]);
+
+  const selectProject = (id: string) => {
+    if (id === activeProjectId || isRunning) return;
+    setActiveProjectId(id);
+  };
+
+  const addProject = async (name: string) => {
+    if (isRunning) return;
+    try {
+      const p = await createProject(name);
+      setProjects(prev => [...prev, p]);
+      // Switching to the new (empty) project fires the project effect, which
+      // loads its empty session/artifact state — ready for a first message.
+      setActiveProjectId(p.id);
+    } catch (err) {
+      addMessage({
+        id: nextId(), role: 'assistant', error: true,
+        text: `Could not create the project: ${(err as Error).message}`,
+      });
+    }
+  };
+
+  const editProjectName = async (id: string, name: string) => {
+    try {
+      const p = await renameProject(id, name);
+      setProjects(prev => prev.map(x => (x.id === id ? p : x)));
+    } catch (err) {
+      addMessage({
+        id: nextId(), role: 'assistant', error: true,
+        text: `Could not rename the project: ${(err as Error).message}`,
+      });
+    }
+  };
+
+  const selectSession = (id: string) => {
+    if (id === activeSessionId || isRunning || !activeProjectId) return;
+    openSession(activeProjectId, id);
+  };
+
+  // "New chat" resets to an unsaved state — no DB row is written until the
+  // first message, which send() creates and titles lazily. This avoids empty
+  // untitled sessions accumulating and stealing the auto-open slot on reload.
+  const newSession = () => {
+    if (isRunning || !activeProjectId) return;
+    setActiveSessionId(null);
+    setSelectedId(null);
+    setMessages([]);
+  };
+
+  // Replay the finished run into the chat: drip the reasoning log through
+  // the activity timeline, then settle the message with its outcome.
+  const processRunResult = async (data: any, msgId: string) => {
+    const log: string[] = data.reasoning_log || [];
+    const delay = Math.min(280, Math.max(60, 4000 / Math.max(log.length, 1)));
+    for (let i = 0; i < log.length; i++) {
+      const events = [
+        ...log.slice(0, i).map(label => ({ label, done: true })),
+        { label: log[i], done: false },
+      ];
+      updateMessage(msgId, { events });
+      await sleep(delay);
+    }
+    const doneEvents = log.map(label => ({ label, done: true }));
+
+    const touched = [...(data.artifacts_created || []), ...(data.artifacts_updated || [])]
+      .map(a => toChip(mapArtifact(a)));
+
+    let text = '';
+    let review: PendingReview | undefined;
+    let error = false;
 
     if (data.status === 'awaiting_review' && data.review) {
-      setPendingReview({ runId: data.run_id, ...data.review });
-      setTimeout(() => {
-        setLogs(prev => [...prev, "[System] Run paused: consolidated review awaiting your decision."]);
-        setIsRunning(false);
-      }, reasoningLog.length * 400);
+      review = { runId: data.run_id, ...data.review };
+      text = 'This change needs your call before anything is applied.';
+    } else if (data.status === 'completed') {
+      const created = (data.artifacts_created || []).length;
+      const updated = (data.artifacts_updated || []).length;
+      text = created + updated === 0
+        ? 'Done — no artifacts needed changes.'
+        : `Done — ${[
+            created && `${created} artifact${created > 1 ? 's' : ''} created`,
+            updated && `${updated} updated`,
+          ].filter(Boolean).join(', ')}.`;
+    } else if (data.status === 'out_of_budget') {
+      error = true;
+      text = 'Run stopped: out of budget. Partial progress is saved in the store.';
     } else {
-      setPendingReview(null);
-      setTimeout(() => setIsRunning(false), reasoningLog.length * 400);
+      error = true;
+      text = 'Run failed. Check the backend logs for details.';
     }
 
-    // Refresh from the store so status flips (approved/superseded) show too.
-    await loadArtifacts();
-    const created = [...(data.artifacts_created || []), ...(data.artifacts_updated || [])];
-    if (created.length > 0) {
-      setSelectedArtifact(mapArtifact(created[created.length - 1]));
-    }
+    updateMessage(msgId, {
+      running: false, events: doneEvents, text, error,
+      artifactChips: touched.length > 0 ? touched : undefined,
+      review,
+    });
+
+    // Refresh from the store so status flips (approved/superseded) show too,
+    // and the sidebar re-titles/re-sorts the session this run belongs to.
+    await loadArtifacts(activeProject?.design_system_id);
+    if (activeProjectId) refreshSessions(activeProjectId);
+    if (touched.length > 0) setSelectedId(touched[touched.length - 1].id);
   };
 
-  const triggerAgentLoop = async () => {
-    if (!prompt.trim()) return;
-
+  const send = async (text: string) => {
+    if (isRunning || !activeProjectId) return;
     setIsRunning(true);
-    setLogs(prev => [...prev, `[USER_REQUEST]: ${prompt}`, "Initializing planning loop..."]);
-
+    // Lazy session creation: the first message in a fresh project opens a
+    // session so the user can start typing without a separate "new" step.
+    let sessionId = activeSessionId;
     try {
-      // v0 request/response shape: natural-language request in; run result out
-      // (artifacts created/updated + the plan and reasoning that produced them).
-      const response = await fetch(`${API_BASE}/api/v1/runs`, {
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({ request: prompt, llm_provider: llmProvider }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+      if (!sessionId) {
+        const s = await createSession(activeProjectId);
+        sessionId = s.id;
+        setSessions(prev => [s, ...prev]);
+        setActiveSessionId(s.id);
       }
-
-      await processRunResult(await response.json());
     } catch (err) {
-      console.error(err);
-      setLogs(prev => [...prev, `[ERROR] Run failed: ${(err as Error).message}`]);
+      addMessage({
+        id: nextId(), role: 'assistant', error: true,
+        text: `Could not start a session: ${(err as Error).message}`,
+      });
+      setIsRunning(false);
+      return;
+    }
+
+    addMessage({ id: nextId(), role: 'user', text });
+    const runMsgId = nextId();
+    addMessage({
+      id: runMsgId, role: 'assistant', text: '', running: true,
+      events: [{ label: 'Planning…', done: false }],
+    });
+    try {
+      await processRunResult(await postRun(text, provider, sessionId ?? undefined), runMsgId);
+    } catch (err) {
+      updateMessage(runMsgId, {
+        running: false, error: true, events: [],
+        text: `Run failed: ${(err as Error).message}`,
+      });
+    } finally {
       setIsRunning(false);
     }
   };
 
-  const resolveReview = async (decision: 'approve' | 'reject') => {
-    if (!pendingReview) return;
+  const resolveReview = async (messageId: string, decision: 'approve' | 'reject') => {
+    const msg = messages.find(m => m.id === messageId);
+    if (!msg?.review || isRunning) return;
     setIsRunning(true);
-    setLogs(prev => [...prev, `[USER_DECISION]: ${decision} the staged change (run ${pendingReview.runId})`]);
+    updateMessage(messageId, { reviewDecision: decision });
+    addMessage({
+      id: nextId(), role: 'user',
+      text: decision === 'approve' ? 'Approve the staged change' : 'Reject the staged change',
+    });
+    const runMsgId = nextId();
+    addMessage({
+      id: runMsgId, role: 'assistant', text: '', running: true,
+      events: [{ label: 'Resuming from checkpoint…', done: false }],
+    });
     try {
-      const response = await fetch(`${API_BASE}/api/v1/runs/${pendingReview.runId}/resume`, {
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({ decision }),
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-      setPendingReview(null);
-      await processRunResult(await response.json());
+      await processRunResult(await postResume(msg.review.runId, decision), runMsgId);
     } catch (err) {
-      console.error(err);
-      setLogs(prev => [...prev, `[ERROR] Resume failed: ${(err as Error).message}`]);
+      updateMessage(messageId, { reviewDecision: undefined });
+      updateMessage(runMsgId, {
+        running: false, error: true, events: [],
+        text: `Resume failed: ${(err as Error).message}`,
+      });
+    } finally {
       setIsRunning(false);
     }
-  };
-
-  // Display label for any artifact type. Content shape varies by type
-  // (persona/flow/IA have `name`, story sets have `feature`, the legacy
-  // mock story has `story`) — never assume a field exists, a missing one
-  // must not crash the whole tree.
-  const artifactLabel = (art: Artifact): string => {
-    const c: any = art.content || {};
-    if (typeof c.name === 'string' && c.name) return c.name;
-    if (typeof c.feature === 'string' && c.feature) return c.feature;
-    if (typeof c.story === 'string' && c.story) return c.story.substring(0, 30) + '...';
-    return art.type.replace(/_/g, ' ');
   };
 
   const approveArtifact = async (id: string) => {
     try {
-      // The transactional approval action (§5.2.2) — the store flips the
-      // previous approved version to superseded in the same transaction.
-      const response = await fetch(`${API_BASE}/api/v1/artifacts/${id}/approve`, {
-        method: 'POST',
-        headers: API_HEADERS,
+      const approved = mapArtifact(await postApprove(id));
+      await loadArtifacts(activeProject?.design_system_id);
+      setSelectedId(approved.id);
+      addMessage({
+        id: nextId(), role: 'assistant',
+        text: `Approved "${artifactLabel(approved)}" v${approved.version} — the previous approved version is superseded.`,
       });
-      if (!response.ok) {
-        const detail = await response.json().catch(() => null);
-        throw new Error(detail?.detail || `HTTP ${response.status}`);
-      }
-      const approved = mapArtifact(await response.json());
-      setSelectedArtifact(approved);
-      await loadArtifacts();
-      setLogs(prev => [...prev, `[System] Artifact ${id} approved (previous version superseded).`]);
     } catch (err) {
-      setLogs(prev => [...prev, `[ERROR] Approval failed: ${(err as Error).message}`]);
+      addMessage({
+        id: nextId(), role: 'assistant', error: true,
+        text: `Approval failed: ${(err as Error).message}`,
+      });
     }
   };
 
   return (
-    <div className="app-container">
-      {/* Sidebar Panel */}
-      <aside className="sidebar">
-        <div>
-          <div className="brand-section">
-            <div className="logo-icon">T</div>
-            <span className="logo-text">TyxFlow</span>
-          </div>
-          <nav className="nav-links">
-            <button 
-              className={`nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
-              onClick={() => setActiveTab('dashboard')}
-            >
-              <Activity size={18} />
-              Dashboard
-            </button>
-            <button 
-              className={`nav-item ${activeTab === 'artifacts' ? 'active' : ''}`}
-              onClick={() => setActiveTab('artifacts')}
-            >
-              <Layers size={18} />
-              Artifact Store
-            </button>
-          </nav>
+    <div className="flex flex-col h-full overflow-hidden">
+      {/* Top app bar — spans the full width above every panel */}
+      <header className="h-11 flex-shrink-0 border-b border-white/8 bg-ink-900 flex items-center px-4 gap-2.5">
+        <div className="w-5.5 h-5.5 rounded-md bg-accent-500 flex items-center justify-center text-[11px] font-bold text-white">
+          T
         </div>
-        <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>
-          <div>Memory: Neon Postgres</div>
-          <div>Analytics: Langfuse</div>
-          <div style={{ marginTop: '0.25rem' }}>v0.1.0-alpha</div>
-        </div>
-      </aside>
+        <span className="text-[13px] font-semibold text-neutral-100">TyxFlow</span>
+        <span className="text-[11px] text-neutral-500 mt-px">planning loop</span>
+      </header>
 
-      {/* Main Workspace Panel */}
-      <main className="main-content">
-        <header className="header-row">
-          <div className="header-title">
-            <h1>UX Core Loop Workspace</h1>
-            <p>Durable planning agent orchestration & artifact generation system</p>
-          </div>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <span className="status-badge approved" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
-              <Database size={12} /> Neon Postgres
-            </span>
-          </div>
-        </header>
-
-        {activeTab === 'dashboard' ? (
-          <div className="dashboard-grid">
-            {/* Left Column: Loop Controller & Logs */}
-            <div className="col-left">
-              <section className="section-box glass">
-                <h2 className="section-title">
-                  <Terminal size={18} className="text-purple" /> Agent Loop Controller
-                </h2>
-                <div className="terminal-container">
-                  <div className="terminal-input-row">
-                    <input 
-                      type="text" 
-                      className="terminal-input"
-                      placeholder="e.g. Scaffold enterprise dashboard for compliance auditors..."
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && triggerAgentLoop()}
-                      disabled={isRunning}
-                    />
-                    <select
-                      className="provider-select"
-                      value={llmProvider}
-                      onChange={(e) => setLlmProvider(e.target.value)}
-                      disabled={isRunning}
-                      title="LLM provider for this run"
-                    >
-                      <option value="groq">Groq</option>
-                      <option value="openrouter">OpenRouter</option>
-                      <option value="anthropic">Claude</option>
-                    </select>
-                    <button
-                      className="action-btn"
-                      onClick={triggerAgentLoop}
-                      disabled={isRunning || !prompt.trim()}
-                    >
-                      {isRunning ? <RefreshCw size={16} className="animate-spin" /> : <Play size={16} />}
-                      Run Loop
-                    </button>
-                  </div>
-                  <div className="terminal-body">
-                    {logs.map((log, index) => (
-                      <div 
-                        key={index} 
-                        className={`terminal-line ${
-                          log.startsWith('[USER_REQUEST]') ? 'result' : 
-                          log.startsWith('[Agent]') ? 'action' : 'system'
-                        }`}
-                      >
-                        {log}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </section>
-
-              <section className="section-box glass">
-                <h2 className="section-title">
-                  <Layers size={18} /> Dynamic Artifact Store
-                </h2>
-                <div className="artifact-list">
-                  {artifacts.map(art => (
-                    <div 
-                      key={art.id} 
-                      className={`artifact-card glass-interactive ${selectedArtifact?.id === art.id ? 'pulse-glow' : ''}`}
-                      onClick={() => setSelectedArtifact(art)}
-                    >
-                      <div className="artifact-info">
-                        <div className="artifact-name" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                          {art.type === 'persona' ? <User size={16} /> : <FileText size={16} />}
-                          {artifactLabel(art)}
-                        </div>
-                        <div className="artifact-meta">
-                          <span>ID: {art.id}</span>
-                          <span>Version: {art.version}</span>
-                        </div>
-                      </div>
-                      <span className={`status-badge ${art.status}`}>
-                        {art.status}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            </div>
-
-            {/* Right Column: Consolidated Review (when paused) + Artifact Details */}
-            <div className="col-right">
-              {pendingReview && (
-                <section className="section-box glass" style={{ marginBottom: '1rem', border: '1px solid var(--accent, #a78bfa)' }}>
-                  <h2 className="section-title">
-                    <GitBranch size={18} className="text-purple" /> Consolidated Review — Run Paused
-                  </h2>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', fontSize: '0.9rem' }}>
-                    <div>
-                      <strong>Change:</strong> {pendingReview.change_description}
-                    </div>
-                    <div style={{ color: 'var(--text-secondary)' }}>{pendingReview.review_note}</div>
-                    {pendingReview.diff?.removed_nodes?.length > 0 && (
-                      <div>
-                        <strong>Removed screens/steps:</strong>{' '}
-                        {pendingReview.diff.removed_nodes.join(', ')}
-                      </div>
-                    )}
-                    {pendingReview.needs_review.length > 0 && (
-                      <div>
-                        <strong>Needs your call ({pendingReview.needs_review.length}):</strong>
-                        <ul style={{ margin: '0.25rem 0 0 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                          {pendingReview.needs_review.map((item: any) => (
-                            <li key={item.row_id}>
-                              <code>{item.type}</code> ({item.relation}) — {item.review_reason}
-                              {item.orphaned_cases?.length > 0 && (
-                                <ul style={{ margin: '0.15rem 0 0 1.25rem', color: 'var(--text-secondary)' }}>
-                                  {item.orphaned_cases.map((c: any) => (
-                                    <li key={c.case_id}>
-                                      {c.case_id} "{c.title}" → orphaned nodes: {c.orphaned_nodes.join(', ')}
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    <div>
-                      <strong>Auto-updates ({pendingReview.auto_resolved.length}):</strong>{' '}
-                      <span style={{ color: 'var(--text-secondary)' }}>
-                        {pendingReview.auto_resolved.map((a: any) => a.type).join(', ') || 'none'}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.25rem' }}>
-                      <button className="action-btn" disabled={isRunning} onClick={() => resolveReview('approve')}>
-                        <Check size={14} /> Approve Change
-                      </button>
-                      <button
-                        className="action-btn"
-                        style={{ background: 'transparent', border: '1px solid var(--text-muted)' }}
-                        disabled={isRunning}
-                        onClick={() => resolveReview('reject')}
-                      >
-                        <X size={14} /> Reject
-                      </button>
-                    </div>
-                  </div>
-                </section>
-              )}
-              <section className="section-box glass" style={{ height: '100%' }}>
-                <h2 className="section-title">
-                  <Database size={18} /> Active Memory Viewer
-                </h2>
-                {selectedArtifact ? (
-                  <div className="details-panel">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <h3>{artifactLabel(selectedArtifact)}</h3>
-                      {selectedArtifact.status === 'draft' && (
-                        <button 
-                          className="action-btn"
-                          style={{ padding: '0.4rem 0.8rem', fontSize: '0.85rem' }}
-                          onClick={() => approveArtifact(selectedArtifact.id)}
-                        >
-                          <Check size={14} /> Approve Draft
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="reasoning-trail">
-                      <strong>Why-Trail Reasoning:</strong>
-                      <p style={{ marginTop: '0.25rem' }}>{selectedArtifact.reasoning}</p>
-                    </div>
-
-                    <div style={{ fontSize: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                      <div><strong>Type:</strong> <span style={{ textTransform: 'capitalize' }}>{selectedArtifact.type}</span></div>
-                      <div><strong>Created By Tool:</strong> <code>{selectedArtifact.created_by_tool}</code></div>
-                      <div><strong>Depends On:</strong> {selectedArtifact.depends_on.length > 0 ? selectedArtifact.depends_on.join(', ') : 'None'}</div>
-                    </div>
-
-                    <div>
-                      <strong>Payload Content:</strong>
-                      <pre className="json-block">
-                        {JSON.stringify(selectedArtifact.content, null, 2)}
-                      </pre>
-                    </div>
-                  </div>
-                ) : (
-                  <div style={{ color: 'var(--text-muted)', textAlign: 'center', marginTop: '4rem' }}>
-                    Select an artifact from the store to inspect details.
-                  </div>
-                )}
-              </section>
-            </div>
-          </div>
-        ) : (
-          <section className="section-box glass">
-            <h2 className="section-title">Artifact Store Registry</h2>
-            <p style={{ color: 'var(--text-secondary)', marginBottom: '1.5rem' }}>
-              Durable audit records of all approved and draft UX components.
-            </p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              {artifacts.map(art => (
-                <div key={art.id} className="glass" style={{ padding: '1rem', borderRadius: 'var(--radius-sm)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    <strong>{artifactLabel(art)}</strong>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'flex', gap: '1rem', marginTop: '0.25rem' }}>
-                      <span>ID: {art.id}</span>
-                      <span>Type: {art.type}</span>
-                      <span>Version: {art.version}</span>
-                      <span>Tool: {art.created_by_tool}</span>
-                    </div>
-                  </div>
-                  <span className={`status-badge ${art.status}`}>{art.status}</span>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-      </main>
+      {/* Panels row, below the app bar */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        <SessionSidebar
+          projects={projects}
+          activeProjectId={activeProjectId}
+          onSelectProject={selectProject}
+          onCreateProject={addProject}
+          onRenameProject={editProjectName}
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          onSelectSession={selectSession}
+          onNewSession={newSession}
+          disabled={isRunning}
+        />
+        <ChatPanel
+          messages={messages}
+          isRunning={isRunning}
+          provider={provider}
+          sessionTitle={sessionTitle}
+          onProviderChange={setProvider}
+          onSend={send}
+          onResolveReview={resolveReview}
+          onSelectArtifact={setSelectedId}
+        />
+        <ArtifactWorkspace
+          artifacts={artifacts}
+          selectedId={selectedId}
+          onSelect={setSelectedId}
+          onApprove={approveArtifact}
+          onRefresh={() => loadArtifacts(activeProject?.design_system_id)}
+          isRunning={isRunning}
+        />
+      </div>
     </div>
   );
 }

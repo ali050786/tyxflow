@@ -10,10 +10,12 @@ an audit trail, not a prerequisite gate), and persists its output to the
 artifact store as a `draft` row with pinned depends_on and a reasoning entry.
 `execute` returns that persisted row.
 """
+import functools
 import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, List, Type
 
 from pydantic import BaseModel
@@ -72,6 +74,41 @@ class UXTool(ABC):
             ),
             "parameters": self.input_schema.model_json_schema(),
         }
+
+
+_EXPERTISE_DIR = Path(__file__).parent / "expertise"
+
+
+@functools.lru_cache(maxsize=None)
+def load_expertise(artifact_type: str) -> str:
+    """Load the domain-expertise document for an artifact type (Expert-Tool
+    Pattern §2.1).
+
+    The knowledge that makes an output expert-level rather than generic —
+    frameworks, pitfalls, grounding discipline, house style — lives in
+    `expertise/<artifact_type>.md`, separate from code so it can be revised
+    and reviewed on its own, and is injected whole into the tool's system
+    prompt at call time (never RAG-retrieved: a tool needs its full
+    expertise, not a fuzzy-matched subset). `artifact_type` is the canonical
+    `UXArtifactType` value — the store enum is the source of truth for the
+    string, so the doc's filename must match it exactly.
+
+    A tool whose expertise doc is missing or empty is *incomplete* per the
+    pattern, so this raises loudly rather than degrading to a generic prompt.
+    Cached per process; a doc edit is picked up on the next restart.
+    """
+    path = _EXPERTISE_DIR / f"{artifact_type}.md"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"no expertise document for artifact type '{artifact_type}' "
+            f"(expected {path}); every artifact-type tool must ship one "
+            f"(Expert-Tool Pattern §2.1)."
+        ) from exc
+    if not text:
+        raise ValueError(f"expertise document {path} is empty: {path}")
+    return text
 
 
 def context_block(row: dict) -> str:

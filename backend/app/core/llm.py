@@ -37,6 +37,13 @@ PROVIDERS = {
         # OpenRouter's auto-router: picks whichever free model is available.
         "default_model": "openrouter/free",
     },
+    "deepseek": {
+        # DeepSeek 4 Flash, served through OpenRouter (same key/endpoint,
+        # pinned model instead of the auto-router).
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key": lambda: settings.OPENROUTER_API_KEY,
+        "default_model": "deepseek/deepseek-v4-flash",
+    },
     "anthropic": {
         # Official Anthropic SDK, not an OpenAI-compatible shim.
         "base_url": None,
@@ -92,7 +99,7 @@ class LLMClient:
         name = provider or resolve_provider()
         if name not in PROVIDERS:
             raise LLMNotConfigured(
-                f"Unknown LLM provider '{name}' (groq|openrouter|anthropic|auto)."
+                f"Unknown LLM provider '{name}' (groq|openrouter|deepseek|anthropic|auto)."
             )
         spec = PROVIDERS[name]
         api_key = spec["api_key"]()
