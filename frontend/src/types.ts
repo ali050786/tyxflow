@@ -53,6 +53,12 @@ export interface PendingQuestion {
   options?: string[];
 }
 
+export interface PendingGuidanceProposal {
+  level: string;
+  text: string;
+  reason: string;
+}
+
 export interface ChatEvent {
   label: string;
   done: boolean;
@@ -82,4 +88,6 @@ export interface ChatMessage {
   // Set once the user answers this message's question card (option click or
   // free text), so the card renders as answered instead of live options.
   questionAnswered?: boolean;
+  guidanceProposal?: PendingGuidanceProposal;
+  guidanceProposalAnswered?: boolean;
 }

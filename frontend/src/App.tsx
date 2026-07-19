@@ -16,7 +16,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import type { ArtifactChip, ChatEvent, ChatMessage, PendingQuestion, PendingReview, Project, Session } from './types';
+import type { ArtifactChip, ChatEvent, ChatMessage, PendingQuestion, PendingReview, Project, Session, PendingGuidanceProposal } from './types';
 import {
   createProject, createSession, getArtifacts, getMessages, getProjects,
   getSessions, getSessionState, postApprove, renameProject,
@@ -94,11 +94,18 @@ export default function App() {
         });
       }
       if (state?.status === 'parked_on_user' && state.pending_review) {
-        // The pending slot carries the ask_designer question while parked.
-        const q = state.pending_review as PendingQuestion;
-        const last = [...list].reverse().find(m => m.role === 'assistant');
-        if (last) { last.question = q; last.text = ''; }
-        else list.push({ id: nextId(), role: 'assistant', text: '', question: q });
+        if ('guidance_proposal' in state.pending_review) {
+          const g = state.pending_review.guidance_proposal as PendingGuidanceProposal;
+          const last = [...list].reverse().find(m => m.role === 'assistant');
+          if (last) { last.guidanceProposal = g; last.text = ''; }
+          else list.push({ id: nextId(), role: 'assistant', text: '', guidanceProposal: g });
+        } else {
+          // The pending slot carries the ask_designer question while parked.
+          const q = state.pending_review as PendingQuestion;
+          const last = [...list].reverse().find(m => m.role === 'assistant');
+          if (last) { last.question = q; last.text = ''; }
+          else list.push({ id: nextId(), role: 'assistant', text: '', question: q });
+        }
       }
       setMessages(list);
     } catch (err) {
@@ -209,6 +216,7 @@ export default function App() {
     let chips: ArtifactChip[] = [];
     let review: PendingReview | undefined;
     let question: PendingQuestion | undefined;
+    let guidanceProposal: PendingGuidanceProposal | undefined;
     let finalText = '';
     let error = false;
 
@@ -255,6 +263,9 @@ export default function App() {
         case 'question.asked':
           question = p as PendingQuestion;
           break;
+        case 'guidance.proposed':
+          guidanceProposal = p as PendingGuidanceProposal;
+          break;
         case 'review.resolved':
           timeline = [...timeline, { label: p.outcome, done: true }];
           updateMessage(msgId, { events: timeline });
@@ -279,7 +290,7 @@ export default function App() {
     }
     updateMessage(msgId, {
       running: false, text: finalText, error, events: timeline,
-      artifactChips: chips.length > 0 ? chips : undefined, review, question,
+      artifactChips: chips.length > 0 ? chips : undefined, review, question, guidanceProposal,
     });
 
     // Refresh from the store so status flips (approved/superseded) show too,
@@ -313,8 +324,16 @@ export default function App() {
 
     // Any message sent while a question card is open IS the answer — mark
     // the card so it stops offering options.
-    setMessages(prev => prev.map(m =>
-      m.question && !m.questionAnswered ? { ...m, questionAnswered: true } : m));
+    setMessages(prev => prev.map(m => {
+      let updated = m;
+      if (updated.question && !updated.questionAnswered) {
+        updated = { ...updated, questionAnswered: true };
+      }
+      if (updated.guidanceProposal && !updated.guidanceProposalAnswered) {
+        updated = { ...updated, guidanceProposalAnswered: true };
+      }
+      return updated;
+    }));
     addMessage({ id: nextId(), role: 'user', text });
     const runMsgId = nextId();
     addMessage({
@@ -343,6 +362,13 @@ export default function App() {
     if (!msg?.question || msg.questionAnswered || isRunning) return;
     updateMessage(messageId, { questionAnswered: true });
     send(answer);
+  };
+
+  const confirmGuidance = (messageId: string) => {
+    const msg = messages.find(m => m.id === messageId);
+    if (!msg?.guidanceProposal || msg.guidanceProposalAnswered || isRunning) return;
+    updateMessage(messageId, { guidanceProposalAnswered: true });
+    send('confirmed');
   };
 
   const resolveReview = async (messageId: string, decision: 'approve' | 'reject') => {
@@ -423,6 +449,7 @@ export default function App() {
           onSend={send}
           onResolveReview={resolveReview}
           onAnswerQuestion={answerQuestion}
+          onConfirmGuidance={confirmGuidance}
           onSelectArtifact={setSelectedId}
         />
         <ArtifactWorkspace

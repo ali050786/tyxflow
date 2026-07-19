@@ -314,7 +314,19 @@ The loop now retains conversation context across turns within a session leg, wit
 - `_append_uncompacted` and `compact_messages` logic in `app.agents.loop.py`, ensuring context is incrementally assembled in the loop from `list_events(after_seq)`.
 - `verify_v2_phaseB6.py` — the slice's green checkpoint (8 checks, scripted LLM, rolled back). Verifies that the LLM sees previous turns (cross-turn memory), that large artifacts trigger stage 1 capping, and that stage 2 budget exhaustion trims the oldest tool result while retaining conversation flow. Also verifies parked-state resumes (ask_designer).
 
-Still to come in Phase B: guidance docs (B7).
+**Slice B7 — guidance docs (2026-07-19)**
+
+The final slice of Phase B. The loop can now persist and recall standing guidance from the designer, keeping its preferences aligned across sessions without needing them restated.
+
+**Added**
+
+- `guidance` table in `schema.sql` — an append-only log of guidance text by project and level.
+- `propose_guidance_update` tool — allows the model to propose an update when the designer asks it to remember a rule.
+- `guidance.proposed` event and `PendingGuidanceProposal` — the proposal parks the session in `parked_on_user` state (similar to `ask_designer`), surfacing the `GuidanceCard` in the UI.
+- Context injection — the latest guidance row for the project is fetched via `control.get_guidance()` and injected into the loop's system prompt during `assemble_messages`.
+- `verify_v2_phaseB7.py` and `verify_v2_phaseB.py` — green checkpoints for the slice and the complete Phase B exit gate, respectively.
+
+Phase B is now complete.
 
 ### v2 Phase A — the loop and the stream (2026-07-19)
 

@@ -368,3 +368,17 @@ CREATE TABLE IF NOT EXISTS events (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (session_id, seq)
 );
+
+-- ============================================================================
+-- Guidance docs (Phase B7)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS guidance (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id  UUID NOT NULL REFERENCES projects(id),
+    level       TEXT NOT NULL DEFAULT 'project',
+    text        TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_guidance_project_level
+    ON guidance (project_id, level, created_at DESC);

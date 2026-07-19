@@ -106,3 +106,27 @@ def list_events(session_id, after_seq: int = 0) -> list[dict]:
                 (session_id, after_seq),
             )
             return [dict(r) for r in cur.fetchall()]
+
+
+def get_guidance(project_id, level='project') -> str | None:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT text FROM guidance "
+                "WHERE project_id = %s AND level = %s "
+                "ORDER BY created_at DESC LIMIT 1",
+                (project_id, level)
+            )
+            row = cur.fetchone()
+            return row[0] if row else None
+
+
+def append_guidance(project_id, level, text) -> dict:
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                "INSERT INTO guidance (project_id, level, text) "
+                "VALUES (%s, %s, %s) RETURNING id, project_id, level, text, created_at",
+                (project_id, level, text)
+            )
+            return dict(cur.fetchone())

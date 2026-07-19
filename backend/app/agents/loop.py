@@ -38,6 +38,7 @@ from app.tools.run_diff_analysis import RunDiffAnalysisTool
 from app.tools.skills import UseSkillTool, skills_block
 from app.tools.stage_artifact import StageArtifactTool
 from app.tools.workbench import WORKBENCH_READ_TOOLS
+from app.tools.propose_guidance import ProposeGuidanceUpdateTool
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,7 @@ TOOL_REGISTRY: Dict[str, UXTool] = {
         StageArtifactTool(),
         AskDesignerTool(),
         UseSkillTool(),
+        ProposeGuidanceUpdateTool(),
     ]
 }
 
@@ -203,17 +205,20 @@ def _append_uncompacted(messages: List[dict], pending: Dict[str, dict], new_even
             messages.append({"role": "user", "content": p["message"]})
 
 
-def _build_uncompacted(events: List[dict], env_block: str) -> Tuple[List[dict], Dict[str, dict]]:
+def _build_uncompacted(events: List[dict], env_block: str, guidance_text: Optional[str] = None) -> Tuple[List[dict], Dict[str, dict]]:
     messages: List[dict] = [
         {"role": "system",
          "content": SYSTEM_PROMPT + "\n" + skills_block() + "\n\n" + env_block}
     ]
+    if guidance_text:
+        messages.append({"role": "system", "content": f"Project guidance:\n{guidance_text}"})
+
     pending: Dict[str, dict] = {}
     _append_uncompacted(messages, pending, events)
     return messages, pending
 
 
-def assemble_messages(events: List[dict], env_block: str
+def assemble_messages(events: List[dict], env_block: str, guidance_text: Optional[str] = None
                       ) -> Tuple[List[dict], List[dict]]:
     """Rebuild the model-facing message list from the event log (Phase B
     context assembly: cross-turn memory + compaction).
@@ -225,7 +230,7 @@ def assemble_messages(events: List[dict], env_block: str
     results never landed (worker died mid-batch). Replay executes those
     exactly once before calling the model again.
     """
-    messages, pending = _build_uncompacted(events, env_block)
+    messages, pending = _build_uncompacted(events, env_block, guidance_text)
     return compact_messages(messages), list(pending.values())
 
 
@@ -249,6 +254,7 @@ class TurnRunner:
             f"{project['design_system_id']}. Artifacts you write are scoped "
             f"to this design system."
         )
+        self.guidance_text = control.get_guidance(project["id"], "project")
 
     # ---- event plumbing ---------------------------------------------------
 
@@ -319,7 +325,7 @@ class TurnRunner:
         while True:
             new_events = control.list_events(self.session_id, after_seq=after_seq)
             if not uncompacted_messages:
-                uncompacted_messages, pending_dict = _build_uncompacted(new_events, self.env_block)
+                uncompacted_messages, pending_dict = _build_uncompacted(new_events, self.env_block, self.guidance_text)
             else:
                 _append_uncompacted(uncompacted_messages, pending_dict, new_events)
             
@@ -328,7 +334,7 @@ class TurnRunner:
 
             # Assertion to prove correctness of incremental assembly
             all_events = control.list_events(self.session_id)
-            canon_msgs, canon_dangling = assemble_messages(all_events, self.env_block)
+            canon_msgs, canon_dangling = assemble_messages(all_events, self.env_block, self.guidance_text)
             messages = compact_messages(uncompacted_messages)
             dangling = list(pending_dict.values())
 
@@ -459,6 +465,15 @@ class TurnRunner:
                                **_json_safe(out)},
                 })
                 if getattr(tool, "parks_on_user", False):
+                    if tool.name == "propose_guidance_update":
+                        pending = {"tool_call_id": call["id"],
+                                   "guidance_proposal": out["guidance_proposal"]}
+                        yield self._emit("guidance.proposed", out["guidance_proposal"])
+                        yield from self._set_state("parked_on_user",
+                                                   pending_review=pending)
+                        self._persist_assistant_text("Guidance update proposed.")
+                        return True
+
                     # ask_designer (B3): park exactly like the review pause.
                     # The question payload rides in the session's pending
                     # slot (the reload path); the answer arrives as the next
@@ -564,6 +579,11 @@ def run_turn(session_id, *, text: Optional[str] = None,
                                    decision, notes)
     elif text:
         if sess["status"] == "parked_on_user":
+            if sess["pending_review"] and "guidance_proposal" in sess["pending_review"]:
+                if text.lower().strip() == "confirmed":
+                    prop = sess["pending_review"]["guidance_proposal"]
+                    control.append_guidance(project["id"], prop["level"], prop["text"])
+
             # The designer's answer to ask_designer: the question is no
             # longer pending. The parked leg's events carry no turn.finished,
             # so assembly naturally resumes the same conversation — the

@@ -12,6 +12,7 @@ import type { ArtifactChip, ChatMessage } from '../types';
 import { statusDot, typeLabel } from '../artifacts';
 import { ReviewCard } from './ReviewCard';
 import { QuestionCard } from './QuestionCard';
+import { GuidanceCard } from './GuidanceCard';
 
 // The v2 loop's hardened path is OpenAI-compatible native tool calling
 // (Architecture §14.5): OpenRouter / DeepSeek / Groq. Claude stays listed but
@@ -32,12 +33,13 @@ interface ChatPanelProps {
   onSend: (text: string) => void;
   onResolveReview: (messageId: string, decision: 'approve' | 'reject') => void;
   onAnswerQuestion: (messageId: string, answer: string) => void;
+  onConfirmGuidance: (messageId: string) => void;
   onSelectArtifact: (id: string) => void;
 }
 
 export function ChatPanel({
   messages, isRunning, provider, sessionTitle, onProviderChange,
-  onSend, onResolveReview, onAnswerQuestion, onSelectArtifact,
+  onSend, onResolveReview, onAnswerQuestion, onConfirmGuidance, onSelectArtifact,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -178,6 +180,15 @@ export function ChatPanel({
                   answered={!!msg.questionAnswered}
                   disabled={isRunning}
                   onAnswer={answer => onAnswerQuestion(msg.id, answer)}
+                />
+              )}
+
+              {msg.guidanceProposal && (
+                <GuidanceCard
+                  proposal={msg.guidanceProposal}
+                  answered={!!msg.guidanceProposalAnswered}
+                  disabled={isRunning}
+                  onConfirm={() => onConfirmGuidance(msg.id)}
                 />
               )}
             </div>
