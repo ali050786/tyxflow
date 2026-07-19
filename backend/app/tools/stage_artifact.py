@@ -36,8 +36,7 @@ from app.db import control
 from app.db.database import get_connection
 from app.tools.base import ToolContext, UXArtifactType, UXTool
 from app.tools.generate_edge_cases import validate_edge_cases
-from app.tools.generate_wireframe import GenerateWireframeTool, validate_wireframe
-from app.tools.validators import validate_flow, validate_stories, validate_ia, validate_persona
+from app.tools.validators import validate_flow, validate_stories, validate_ia, validate_persona, validate_wireframe, extract_component_names
 
 
 class DependsOnPin(BaseModel):
@@ -220,7 +219,7 @@ class StageArtifactTool(UXTool):
                 types=[UXArtifactType.COMPONENT.value])
             validate_wireframe(
                 validated.content,
-                GenerateWireframeTool._component_names(component_rows))
+                extract_component_names(component_rows))
         # Remaining types (research_*, business_rule, component, token_set,
         # …) have no dedicated contract yet — the generic checks above hold.
 

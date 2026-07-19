@@ -260,8 +260,40 @@ honest pins — instead of a monolithic one-shot tool.
   generator's quality bar; a bad draft is rejected; the old tool is
   gone from registry, disk, and imports.
 
-Still to come in Phase B: remaining generator retirements (B5b — one
-type per session: wireframe, edge cases),
+**Slice B5b — retire the wireframe generator (2026-07-19)**
+
+Fifth generator retirement, same template as B5: wireframes are now
+built by the workbench path — read the IA/flows they build on,
+`use_skill("wireframe")` for the house method, `stage_artifact` with
+honest pins.
+
+**Removed**
+
+- `generate_wireframe.py` (the tool, its module prompt, the output
+  contract, context-building, and HTML rendering). The registry drops to
+  11 tools. The system prompt's workbench-path rule now covers
+  `wireframe`.
+
+**Changed**
+
+- `validate_wireframe`, `BUILTIN_COMPONENTS`, and
+  `extract_component_names` moved to `app/tools/validators.py`.
+  `stage_artifact` imports the shared functions.
+- `expertise/wireframe.md` rewritten PROCEDURAL: the house method as
+  five ordered steps, retaining UX design discipline (structural regions,
+  archetypes). Stage 2 HTML render instructions removed (deferred to
+  Phase C renders table).
+- `verify_expert_pattern` checks the retired type's expertise via its
+  `use_skill` payload. (The `craft_html` checks still run independently
+  and pass).
+- `verify_v2_phaseB3` updated to use `stage_artifact` in its scripted
+  LLM test; registry count loosened from `>= 12` to `>= 11`.
+- `verify_v2_phaseB1` generator list updated to the single survivor.
+- `verify_v2_phaseB5b_wireframe.py` — the slice's green checkpoint
+  (14 checks).
+
+Still to come in Phase B: remaining generator retirement (B5b —
+edge cases),
 conversation-as-memory (B6), guidance docs (B7).
 
 ### v2 Phase A — the loop and the stream (2026-07-19)

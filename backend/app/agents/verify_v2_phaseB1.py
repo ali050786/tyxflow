@@ -47,7 +47,7 @@ READ_TOOL_NAMES = [t.name for t in WORKBENCH_READ_TOOLS]
 # surviving monolithic generators (stories, flows, and IA are
 # workbench-built now).
 GENERATOR_NAMES = [
-    "generate_edge_cases", "generate_wireframe",
+    "generate_edge_cases",
     "run_diff_analysis",
 ]
 

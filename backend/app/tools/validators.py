@@ -15,6 +15,7 @@ Moved so far:
   story-crafting knowledge lives in the `user_story` skill).
 """
 import re
+from app.tools.html_render import WIREFRAME_ARCHETYPES
 
 NODE_KINDS = {"start", "screen", "decision", "system", "end"}
 EDGE_KINDS = {"primary", "branch", "cancel", "back", "error"}
@@ -137,4 +138,91 @@ def validate_persona(content: dict) -> None:
         value = content.get(key)
         if not isinstance(value, list) or not value:
             raise ValueError(f"persona {key} must be a non-empty list")
+
+
+BUILTIN_COMPONENTS = frozenset({
+    "heading", "text", "paragraph", "label", "link", "button", "cta",
+    "input", "textarea", "select", "checkbox", "radio", "toggle", "switch",
+    "search", "field", "form", "image", "icon", "avatar", "badge", "chip",
+    "tag", "card", "list", "list_item", "table", "row", "column", "grid",
+    "stack", "container", "section", "divider", "spacer", "chart", "stat",
+    "kpi", "metric", "progress", "spinner", "alert", "banner", "tooltip",
+    "modal", "dialog", "tabs", "tab", "nav", "navbar", "sidebar", "header",
+    "footer", "breadcrumb", "menu", "dropdown", "accordion", "pagination",
+})
+REGION_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+
+
+def _normalize(name: str) -> str:
+    return re.sub(r"[\s\-]+", "_", str(name).strip().lower())
+
+
+def extract_component_names(component_rows: list[dict]) -> set:
+    names: set = set()
+    for row in component_rows:
+        content = row.get("content") or {}
+        name = content.get("name") or content.get("component") or content.get("title")
+        if isinstance(name, str) and name:
+            names.add(name)
+    return names
+
+
+def validate_wireframe(content: dict, known_components: set) -> None:
+    """The wireframe contract (Expert-Tool Pattern §2.4): a well-formed layout
+    spec — a valid archetype, non-empty regions with unique ids, and every
+    component reference resolving to an approved design-system component or a
+    builtin, with no malformed (orphaned) hierarchy.
+
+    Structural only. It never inspects rendered_html — the render's quality is
+    guarded by the lint + self-critique loop, a separate concern (§4.3). Public
+    so any future human-edit path reuses this one contract.
+    """
+    if not content.get("screen"):
+        raise ValueError("wireframe output must have a non-empty 'screen'")
+    archetype = content.get("archetype")
+    if archetype not in WIREFRAME_ARCHETYPES:
+        raise ValueError(
+            f"wireframe archetype {archetype!r} invalid; one of "
+            f"{', '.join(WIREFRAME_ARCHETYPES)}"
+        )
+    regions = content.get("regions")
+    if not isinstance(regions, list) or not regions:
+        raise ValueError("wireframe 'regions' must be a non-empty list")
+
+    allowed = BUILTIN_COMPONENTS | {_normalize(n) for n in known_components}
+
+    def check_components(comps, path):
+        if not isinstance(comps, list) or not comps:
+            raise ValueError(f"{path}: 'components' must be a non-empty list")
+        for comp in comps:
+            if not isinstance(comp, dict):
+                raise ValueError(f"{path}: each component must be an object")
+            name = comp.get("component")
+            if not name:
+                raise ValueError(f"{path}: component missing a 'component' name")
+            if _normalize(name) not in allowed:
+                raise ValueError(
+                    f"{path}: component {name!r} is not a known design-system "
+                    f"component or a builtin"
+                )
+            children = comp.get("children")
+            if children in (None, []):
+                continue
+            if not isinstance(children, list):
+                raise ValueError(f"{path}/{name}: children must be a list ([] or omitted if leaf)")
+            check_components(children, f"{path}/{name}")
+
+    seen: set = set()
+    for region in regions:
+        if not isinstance(region, dict):
+            raise ValueError("each region must be an object")
+        rid = region.get("id")
+        if not rid or not REGION_ID_RE.match(rid):
+            raise ValueError(f"invalid region id: {rid!r} (short snake_case, start with a letter)")
+        if rid in seen:
+            raise ValueError(f"duplicate region id: {rid}")
+        seen.add(rid)
+        if not region.get("label"):
+            raise ValueError(f"region {rid}: label is required")
+        check_components(region.get("components"), rid)
 

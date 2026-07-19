@@ -33,8 +33,6 @@ from app.db import control, workspace
 from app.services.transcripts import get_transcript_store
 from app.tools.base import ToolContext, UXTool
 from app.tools.generate_edge_cases import GenerateEdgeCasesTool
-
-from app.tools.generate_wireframe import GenerateWireframeTool
 from app.tools.ask_designer import AskDesignerTool
 from app.tools.run_diff_analysis import RunDiffAnalysisTool
 from app.tools.skills import UseSkillTool, skills_block
@@ -52,7 +50,6 @@ logger = logging.getLogger(__name__)
 TOOL_REGISTRY: Dict[str, UXTool] = {
     tool.name: tool for tool in [
         GenerateEdgeCasesTool(),
-        GenerateWireframeTool(),
         RunDiffAnalysisTool(),
         *WORKBENCH_READ_TOOLS,
         StageArtifactTool(),
@@ -103,10 +100,10 @@ every requested item exists.
 When a tool should build on an artifact produced earlier in THIS turn (still \
 a draft), pass its row_id in that tool's *_row_ids argument; otherwise leave \
 those arguments empty — tools find the latest approved artifacts themselves.
-- user_flow, user_story, ia_decision, and persona artifacts have NO \
+- user_flow, user_story, ia_decision, persona, and wireframe artifacts have NO \
 generator: build them with the workbench path — read what they build on \
 (read_artifact), load the craft (use_skill with name user_flow, user_story, \
-ia_decision, or persona) and follow its house method, then stage_artifact \
+ia_decision, persona, or wireframe) and follow its house method, then stage_artifact \
 with the matching type, pinning what you read in depends_on.
 - When the request implies CHANGING existing approved state (cut, reduce, \
 modify, redesign, remove), never treat it as fresh generation: first stage \

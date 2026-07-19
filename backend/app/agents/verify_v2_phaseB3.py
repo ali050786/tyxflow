@@ -50,10 +50,11 @@ ASK_TURN = {
 }
 GENERATE_TURN = {
     "content": "Thanks — creating the persona for first-time mobile users.",
-    "tool_calls": [{"id": "call_persona_1", "name": "generate_persona",
-                    "arguments": {"project_description": "AuraBank onboarding",
-                                  "target_audience": ANSWER,
-                                  "persona_name": "Priya Nair"}}],
+    "tool_calls": [{"id": "call_persona_1", "name": "stage_artifact",
+                    "arguments": {"type": "persona",
+                                  "content": PERSONA_JSON,
+                                  "depends_on": [],
+                                  "reasoning": "built from answer"}}],
 }
 FINISH_TURN = {"content": "Done — one persona staged as a draft.",
                "tool_calls": []}
@@ -100,7 +101,7 @@ def check_registry():
     tool = reg.get("ask_designer")
     check("ask_designer joined the registry without dropping the B2-era "
           "tools (later slices add and retire)",
-          tool is not None and len(reg) >= 12, str(sorted(reg)))
+          tool is not None and len(reg) >= 11, str(sorted(reg)))
     check("ask_designer writes nothing and parks on user",
           tool is not None and not tool.writes_artifact
           and getattr(tool, "parks_on_user", False))
@@ -157,8 +158,7 @@ def check_park_and_resume(client, headers, conn, ds, project_id):
                       headers=headers).status_code == 409)
 
     print("\n— 2. The answer resumes the SAME session and generation proceeds —")
-    resume_llm = ScriptedToolLLM([GENERATE_TURN, FINISH_TURN],
-                                 {"generate_persona": PERSONA_JSON})
+    resume_llm = ScriptedToolLLM([GENERATE_TURN, FINISH_TURN], {})
     set_client_override(resume_llm)
     try:
         resume_events = _stream(client, headers, session_id, {"text": ANSWER})

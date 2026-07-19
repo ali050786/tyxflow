@@ -23,11 +23,8 @@ from app.tools.base import UXArtifactType, load_expertise
 from app.tools.generate_edge_cases import (
     SYNTHESIS_SYSTEM_PROMPT, validate_edge_cases,
 )
-from app.tools.validators import validate_flow, validate_stories, validate_ia, validate_persona
+from app.tools.validators import validate_flow, validate_stories, validate_ia, validate_persona, validate_wireframe
 from app.tools.skills import UseSkillTool
-from app.tools.generate_wireframe import (
-    WIREFRAME_SYSTEM_PROMPT, validate_wireframe,
-)
 from app.tools.html_render import (
     craft_html, css_root_block, lint_html, resolve_tokens,
 )
@@ -166,7 +163,8 @@ CASES = {
             {**GOOD_EDGE_CASES["edge_cases"][0], "category": "error_state"}]}, KNOWN_NODES),
     },
     UXArtifactType.WIREFRAME.value: {
-        "prompt": WIREFRAME_SYSTEM_PROMPT, "phrase": "Charts are earned",
+        # Retired generator (B5b): wireframes are workbench-built now
+        "prompt": UseSkillTool().execute({"name": "wireframe"}, None)["expertise"], "phrase": "Charts are earned",
         "good": lambda: validate_wireframe(GOOD_WIREFRAME, set()),
         # An unresolved component reference — structural, never touches the render.
         "bad": lambda: validate_wireframe({**GOOD_WIREFRAME, "regions": [
