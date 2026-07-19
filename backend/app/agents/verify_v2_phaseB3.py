@@ -100,7 +100,7 @@ def check_registry():
     tool = reg.get("ask_designer")
     check("ask_designer joined the registry without dropping the B2-era "
           "tools (later slices add and retire)",
-          tool is not None and len(reg) >= 13, str(sorted(reg)))
+          tool is not None and len(reg) >= 12, str(sorted(reg)))
     check("ask_designer writes nothing and parks on user",
           tool is not None and not tool.writes_artifact
           and getattr(tool, "parks_on_user", False))

@@ -44,10 +44,9 @@ results: list[bool] = []
 
 READ_TOOL_NAMES = [t.name for t in WORKBENCH_READ_TOOLS]
 # The generators still in service (B5+ retires one type per slice —
-# generate_user_flow went in B5, generate_user_stories in B5b; both are
+# surviving monolithic generators (stories, flows, and IA are
 # workbench-built now).
 GENERATOR_NAMES = [
-    "generate_persona",
     "generate_edge_cases", "generate_wireframe",
     "run_diff_analysis",
 ]

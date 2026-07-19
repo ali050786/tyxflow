@@ -228,8 +228,40 @@ honest pins — instead of a monolithic one-shot tool.
   generator's quality bar (rationale); a bad draft is still
   rejected; the old tool is gone from registry, disk, and imports.
 
+**Slice B5b — retire the persona generator (2026-07-19)**
+
+Fourth generator retirement, same template as B5: personas are now
+built by the workbench path — read the rules/tokens they build on,
+`use_skill("persona")` for the house method, `stage_artifact` with
+honest pins — instead of a monolithic one-shot tool.
+
+**Removed**
+
+- `generate_persona.py` (the tool, its module prompt, the output
+  contract, context-building, and HTML rendering). The registry drops to
+  12 tools. The system prompt's workbench-path rule now covers
+  `user_flow`, `user_story`, `ia_decision`, and `persona`.
+
+**Changed**
+
+- `validate_persona` physically moved to `app/tools/validators.py` — the
+  contract survives the tool. `stage_artifact` imports the shared function.
+- `expertise/persona.md` rewritten PROCEDURAL: the house method as
+  six ordered steps, retaining UX research discipline (observable behaviors,
+  paired goals/frustrations). Stage 2 HTML render instructions removed
+  (deferred to Phase C renders table).
+- `verify_expert_pattern` checks the retired type's expertise via its
+  `use_skill` payload. 42/42 still green.
+- `verify_v2_phaseB3` registry count loosened from `>= 13` to `>= 12`.
+- `verify_v2_phaseB1` generator list updated to the two survivors.
+- `verify_v2_phaseB5b_persona.py` — the slice's green checkpoint
+  (14 checks): the workbench sequence (read → use_skill → stage)
+  produces a validated draft persona with honest pins and the
+  generator's quality bar; a bad draft is rejected; the old tool is
+  gone from registry, disk, and imports.
+
 Still to come in Phase B: remaining generator retirements (B5b — one
-type per session: edge cases, persona, wireframe),
+type per session: wireframe, edge cases),
 conversation-as-memory (B6), guidance docs (B7).
 
 ### v2 Phase A — the loop and the stream (2026-07-19)

@@ -23,8 +23,7 @@ from app.tools.base import UXArtifactType, load_expertise
 from app.tools.generate_edge_cases import (
     SYNTHESIS_SYSTEM_PROMPT, validate_edge_cases,
 )
-from app.tools.generate_persona import PERSONA_SYSTEM_PROMPT, validate_persona
-from app.tools.validators import validate_flow, validate_stories, validate_ia
+from app.tools.validators import validate_flow, validate_stories, validate_ia, validate_persona
 from app.tools.skills import UseSkillTool
 from app.tools.generate_wireframe import (
     WIREFRAME_SYSTEM_PROMPT, validate_wireframe,
@@ -123,9 +122,13 @@ GOOD_WIREFRAME = {
 # it, the validator invocation for a good and for a bad sample)
 CASES = {
     UXArtifactType.PERSONA.value: {
-        "prompt": PERSONA_SYSTEM_PROMPT, "phrase": "Jobs-to-be-Done",
+        # Retired generator (B5b): Personas are workbench-built now, so the
+        # expertise reaches the model whole as the use_skill payload — that
+        # payload is this type's "composed prompt" for the §2.1 check.
+        "prompt": UseSkillTool().execute({"name": "persona"}, None)["expertise"],
+        "phrase": "Jobs-to-be-Done",
         "good": lambda: validate_persona(GOOD_PERSONA),
-        "bad": lambda: validate_persona({**GOOD_PERSONA, "goals": []}),
+        "bad": lambda: validate_persona({**GOOD_PERSONA, "role": ""}),
     },
     UXArtifactType.USER_STORY.value: {
         # Retired generator (B5b): stories are workbench-built now, so the

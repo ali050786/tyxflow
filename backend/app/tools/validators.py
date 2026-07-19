@@ -116,3 +116,25 @@ def validate_ia(content: dict) -> None:
     if not seen:
         raise ValueError("IA navigation must contain at least one node")
 
+
+PERSONA_CONTENT_KEYS = (
+    "name", "role", "demographics", "behaviors", "goals",
+    "frustrations", "design_implications",
+)
+PERSONA_LIST_KEYS = ("behaviors", "goals", "frustrations", "design_implications")
+
+
+def validate_persona(content: dict) -> None:
+    """The persona contract (Expert-Tool Pattern §2.4): the required keys, a
+    well-formed demographics object, and non-empty concrete lists — the same
+    check the tool and any future human-edit path both hold output to."""
+    missing = [k for k in PERSONA_CONTENT_KEYS if k not in content or content[k] in (None, "")]
+    if missing:
+        raise ValueError(f"persona output missing required keys: {missing}")
+    if not isinstance(content.get("demographics"), dict):
+        raise ValueError("persona demographics must be an object")
+    for key in PERSONA_LIST_KEYS:
+        value = content.get(key)
+        if not isinstance(value, list) or not value:
+            raise ValueError(f"persona {key} must be a non-empty list")
+
