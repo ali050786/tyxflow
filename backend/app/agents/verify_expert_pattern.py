@@ -25,11 +25,8 @@ from app.tools.generate_edge_cases import (
 )
 from app.tools.generate_ia import IA_SYSTEM_PROMPT, validate_ia
 from app.tools.generate_persona import PERSONA_SYSTEM_PROMPT, validate_persona
-from app.tools.generate_user_stories import (
-    STORIES_SYSTEM_PROMPT, validate_stories,
-)
+from app.tools.validators import validate_flow, validate_stories
 from app.tools.skills import UseSkillTool
-from app.tools.validators import validate_flow
 from app.tools.generate_wireframe import (
     WIREFRAME_SYSTEM_PROMPT, validate_wireframe,
 )
@@ -132,7 +129,11 @@ CASES = {
         "bad": lambda: validate_persona({**GOOD_PERSONA, "goals": []}),
     },
     UXArtifactType.USER_STORY.value: {
-        "prompt": STORIES_SYSTEM_PROMPT, "phrase": "Given / When / Then",
+        # Retired generator (B5b): stories are workbench-built now, so the
+        # expertise reaches the model whole as the use_skill payload — that
+        # payload is this type’s “composed prompt” for the §2.1 check.
+        "prompt": UseSkillTool().execute({"name": "user_story"}, None)["expertise"],
+        "phrase": "Given / When / Then",
         "good": lambda: validate_stories(GOOD_STORIES),
         "bad": lambda: validate_stories({"feature": "x", "stories": [
             {**GOOD_STORIES["stories"][0], "acceptance_criteria": ["only one"]}]}),

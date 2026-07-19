@@ -38,9 +38,8 @@ from app.tools.base import ToolContext, UXArtifactType, UXTool
 from app.tools.generate_edge_cases import validate_edge_cases
 from app.tools.generate_ia import validate_ia
 from app.tools.generate_persona import validate_persona
-from app.tools.generate_user_stories import validate_stories
 from app.tools.generate_wireframe import GenerateWireframeTool, validate_wireframe
-from app.tools.validators import validate_flow
+from app.tools.validators import validate_flow, validate_stories
 
 
 class DependsOnPin(BaseModel):

@@ -11,6 +11,8 @@ slice.
 Moved so far:
 - `validate_flow` (B5 — `generate_user_flow` retired; the flow-crafting
   knowledge lives in the `user_flow` skill, the contract lives here).
+- `validate_stories` (B5b — `generate_user_stories` retired; the
+  story-crafting knowledge lives in the `user_story` skill).
 """
 import re
 
@@ -60,3 +62,26 @@ def validate_flow(content: dict) -> None:
         raise ValueError("flow must include a cancel or back edge, not just the happy path")
     if "error" not in edge_kinds:
         raise ValueError("flow must include an error edge (validation/system failure path)")
+
+
+STORY_KEYS = ("id", "title", "as_a", "i_want", "so_that", "acceptance_criteria", "priority")
+
+
+def validate_stories(content: dict) -> None:
+    """The user-story contract (Expert-Tool Pattern §2.4): a feature, a
+    non-empty story list, and every story carrying explicit, testable
+    acceptance criteria. Public so any future human-edit path reuses it."""
+    stories = content.get("stories")
+    if not content.get("feature") or not isinstance(stories, list) or not stories:
+        raise ValueError("user stories output must have 'feature' and a non-empty 'stories' list")
+    for story in stories:
+        missing = [k for k in STORY_KEYS if not story.get(k)]
+        if missing:
+            raise ValueError(f"story {story.get('id', '?')} missing required fields: {missing}")
+        criteria = story["acceptance_criteria"]
+        if not isinstance(criteria, list) or len(criteria) < 2:
+            raise ValueError(
+                f"story {story['id']} needs explicit acceptance criteria "
+                f"(a list of at least 2), got: {criteria!r}"
+            )
+

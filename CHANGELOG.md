@@ -156,8 +156,46 @@ honest pins — instead of a monolithic one-shot tool.
   coverage); a happy-path-only draft is still rejected; the old tool is
   gone from registry, disk, and imports.
 
+**Slice B5b — retire the user-story generator (2026-07-19)**
+
+Second generator retirement, same template as B5: user stories are now
+built by the workbench path — read the personas/rules they build on,
+`use_skill("user_story")` for the house method, `stage_artifact` with
+honest pins — instead of a monolithic one-shot tool.
+
+**Removed**
+
+- `generate_user_stories.py` (the tool, its module prompt, the output
+  contract, and the HTML story-board render call). The registry drops to
+  14 tools. The system prompt's workbench-path rule now covers both
+  `user_flow` and `user_story`.
+
+**Changed**
+
+- `validate_stories` (+ `STORY_KEYS` vocabulary) physically moved to
+  `app/tools/validators.py` — the contract survives the tool.
+  `stage_artifact` imports the one shared function.
+- `expertise/user_story.md` rewritten PROCEDURAL: the house method as
+  five ordered steps (gather grounding → list stories per INVEST → pin
+  Given/When/Then acceptance criteria → set MoSCoW priorities → audit
+  for completeness), with the output shape, pitfalls, and grounding
+  discipline kept. The render section dropped (renders table is C3;
+  workbench-built stories fall back to the deterministic frontend
+  renderer).
+- `verify_expert_pattern` checks the retired type's expertise via its
+  `use_skill` payload instead of a generator prompt; `validate_stories`
+  imported from `validators.py`. 42/42 still green.
+- `verify_v2_phaseB3` registry count loosened from `>= 15` to `>= 14`
+  (same pattern earlier slices used when the count changed).
+- `verify_v2_phaseB1` generator list updated to the five survivors.
+- `verify_v2_phaseB5b_stories.py` — the slice's green checkpoint
+  (14 checks): the workbench sequence (read → use_skill → stage)
+  produces a validated draft story set with honest pins and the
+  generator's quality bar (acceptance criteria); a bad draft is still
+  rejected; the old tool is gone from registry, disk, and imports.
+
 Still to come in Phase B: remaining generator retirements (B5b — one
-type per session: stories, IA, edge cases, persona, wireframe),
+type per session: IA, edge cases, persona, wireframe),
 conversation-as-memory (B6), guidance docs (B7).
 
 ### v2 Phase A — the loop and the stream (2026-07-19)
