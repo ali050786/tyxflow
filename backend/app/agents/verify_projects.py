@@ -90,6 +90,10 @@ def _make_project(conn, design_system_id=SYNTH_DESIGN_SYSTEM_ID) -> uuid.UUID:
     pid = uuid.uuid4()
     with conn.cursor() as cur:
         cur.execute(
+            "INSERT INTO design_systems (id, name) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING",
+            (design_system_id, "verify_projects design system"),
+        )
+        cur.execute(
             "INSERT INTO projects (id, name, design_system_id) VALUES (%s, %s, %s)",
             (pid, "verify_projects fixture", design_system_id),
         )
@@ -229,6 +233,47 @@ def run_checks(client: TestClient, headers: dict, conn):
     check("unfiltered /runs returns every run in the project",
           {r["id"] for r in all_runs} >= {r1["run_id"], str(parked_id)},
           str(len(all_runs)))
+
+    # ---------------- Shareable Design System Identity (§2 / §7.1) ---------
+    print("\n— Design system sharing across multiple projects —")
+    shared_ds = uuid.uuid4()
+
+    # 1. Create a design system explicitly
+    workspace.create_design_system("Shared Enterprise DS", shared_ds)
+
+    # 2. Create two projects referencing this design system
+    p1 = client.post("/api/v1/projects", headers=headers,
+                     json={"name": "Division A Project", "design_system_id": str(shared_ds)}).json()
+    p2 = client.post("/api/v1/projects", headers=headers,
+                     json={"name": "Division B Project", "design_system_id": str(shared_ds)}).json()
+
+    check("project 1 references shared design system", p1["design_system_id"] == str(shared_ds))
+    check("project 2 references shared design system", p2["design_system_id"] == str(shared_ds))
+
+    # 3. Create an artifact under project 1 (linked to shared_ds)
+    art_row = store.insert_artifact(
+        design_system_id=shared_ds,
+        type="persona",
+        content=PERSONA_JSON,
+        created_by={"actor_type": "human", "actor_id": "verify_sharing"},
+        reasoning="Shared persona test artifact",
+    )
+    # Approve it so it shows up in latest_approved
+    store.approve(art_row["row_id"])
+
+    # 4. Query artifacts for project 2's design system
+    p2_ds = workspace.get_project(uuid.UUID(p2["id"]))["design_system_id"]
+    visible_p2 = store.latest_approved(p2_ds, types=["persona"])
+
+    check("artifact created in project 1's design system is visible to project 2",
+          any(r["row_id"] == art_row["row_id"] for r in visible_p2),
+          f"{len(visible_p2)} approved personas visible to project 2")
+
+    # 5. Create a project with design_system_id pointing to a nonexistent UUID -> must fail 404
+    fake_ds = uuid.uuid4()
+    resp_fake = client.post("/api/v1/projects", headers=headers,
+                            json={"name": "Orphan Project", "design_system_id": str(fake_ds)})
+    check("nonexistent design_system_id returns 404", resp_fake.status_code == 404, str(resp_fake.status_code))
 
 
 def main():

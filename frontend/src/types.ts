@@ -7,6 +7,9 @@ export interface Artifact {
   created_by_tool: string;
   reasoning: string;
   content: any;
+  // Model-authored HTML render for persona/user_story/wireframe; absent for
+  // every other type (requirement: ai-crafted-html-rendering).
+  rendered_html?: string | null;
 }
 
 // The project container: owns one design system and its chat sessions

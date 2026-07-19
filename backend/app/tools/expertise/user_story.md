@@ -54,3 +54,22 @@ it a real enterprise role.
 - 3–5 acceptance criteria per story, each independently testable.
 - Story ids are stable and sequential (`US-1`, `US-2`, …).
 - One feature per story set; if the request spans two features, that is two sets.
+
+## Rendering the story board (stage 2)
+
+After the structured stories are decided, you craft the whole set as one HTML
+board (the `story_board` archetype), in this single pass so every card shares
+one consistent visual style — establish the card shape once and reuse it for
+every story, never a different layout per card.
+
+- **One card per story, all identical in structure:** a header row (id · title ·
+  a priority pill), the "As a … I want … so that …" narrative, then the
+  acceptance-criteria checklist. Jira/Linear-style — scannable, dense, calm.
+- **Priority is a colour-coded pill** (must / should / could), consistent across
+  the board, so scope reads at a glance. Don't let every card look equally urgent.
+- **Acceptance criteria are the deliverable — render them as a real checklist**
+  (a checkbox affordance per criterion), not a paragraph. This is what a reader
+  actually scans for.
+- The feature name heads the board once; don't repeat it per card.
+- No per-card accent gradients or left-border stripes — uniformity is the point;
+  the priority pill is the only colour that varies.

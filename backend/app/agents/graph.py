@@ -33,6 +33,7 @@ from app.tools.generate_ia import GenerateIATool
 from app.tools.generate_persona import GeneratePersonaTool
 from app.tools.generate_user_flow import GenerateUserFlowTool
 from app.tools.generate_user_stories import GenerateUserStoriesTool
+from app.tools.generate_wireframe import GenerateWireframeTool
 from app.tools.run_diff_analysis import RunDiffAnalysisTool
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ TOOL_REGISTRY: Dict[str, UXTool] = {
         GenerateUserFlowTool(),
         GenerateIATool(),
         GenerateEdgeCasesTool(),
+        GenerateWireframeTool(),
         RunDiffAnalysisTool(),
     ]
 }
@@ -66,6 +68,17 @@ is already satisfied by the steps taken, finish.
 for exist, finish — never add extra artifact types the user did not ask for, \
 even if they look like a helpful next step. ("Write user stories for X" \
 means stories only, not a flow built on them.)
+- The converse also holds: never SKIP a deliverable the request explicitly \
+named, and never substitute a different artifact type for it. Before you \
+finish, check every deliverable the request listed against steps_so_far — if \
+the request named a screen / wireframe / mockup / UI and no wireframe artifact \
+was produced yet, call generate_wireframe; do not treat a flow, IA, or edge \
+cases as standing in for a screen.
+- One tool call produces exactly ONE artifact. If the request asks for several \
+of a kind ("two personas", "screens for login and the dashboard", "a few user \
+flows"), call that tool once per item, each with distinct args (a different \
+persona_name / screen_description), and do NOT finish until every requested \
+item exists in steps_so_far. Count them.
 - If no available tool applies to the request, finish and say so honestly in \
 the summary — do not call an inapplicable tool just to act.
 - If a tool failed twice with the same error, finish and report it.

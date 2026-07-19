@@ -23,6 +23,8 @@ Any fix has to keep these three layers distinct, because collapsing them is what
 
 **The AI only ever produces layer 1 (structured JSON).** It never generates HTML, canvas layout, or Markdown directly. A separate, deterministic (non-AI) rendering step turns layer 1 into layers 2 and 3. This preserves diffability and means the model is never asked to be simultaneously correct on content and correct on layout.
 
+**Superseded, for three types only:** see `requirement/ai-crafted-html-rendering.md`. For `persona`, `user_story`, and the new `wireframe` type, the render step (layer 2) is now AI-crafted HTML, not a deterministic template — real visual craft was judged worth the trade-off for these specifically. Layer 1 (structured JSON stays the source of truth, still what gets diffed) is unchanged. Flow/IA (canvas) and edge cases/impact analysis (Markdown) are unaffected — the deterministic rule in this section still fully applies to them.
+
 ---
 
 ## 3. Why not a single fixed template

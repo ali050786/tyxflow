@@ -29,6 +29,12 @@ from app.tools.generate_user_flow import FLOW_SYSTEM_PROMPT, validate_flow
 from app.tools.generate_user_stories import (
     STORIES_SYSTEM_PROMPT, validate_stories,
 )
+from app.tools.generate_wireframe import (
+    WIREFRAME_SYSTEM_PROMPT, validate_wireframe,
+)
+from app.tools.html_render import (
+    craft_html, css_root_block, lint_html, resolve_tokens,
+)
 
 PASS, FAIL = "✓", "✗"
 results: list[bool] = []
@@ -104,6 +110,17 @@ GOOD_EDGE_CASES = {
     ],
 }
 KNOWN_NODES = {"form"}
+GOOD_WIREFRAME = {
+    "screen": "Account dashboard", "purpose": "Overview of balances and activity",
+    "archetype": "dashboard",
+    "regions": [
+        {"id": "header", "label": "Header", "components": [{"component": "heading"}]},
+        {"id": "kpi_row", "label": "KPIs", "components": [
+            {"component": "stat"}, {"component": "stat"}]},
+        {"id": "activity", "label": "Recent activity", "components": [
+            {"component": "list", "children": [{"component": "list_item"}]}]},
+    ],
+}
 
 # type value → (composed system prompt, an expertise phrase that must appear in
 # it, the validator invocation for a good and for a bad sample)
@@ -135,6 +152,13 @@ CASES = {
         "good": lambda: validate_edge_cases(GOOD_EDGE_CASES, KNOWN_NODES),
         "bad": lambda: validate_edge_cases({"feature": "x", "edge_cases": [
             {**GOOD_EDGE_CASES["edge_cases"][0], "category": "error_state"}]}, KNOWN_NODES),
+    },
+    UXArtifactType.WIREFRAME.value: {
+        "prompt": WIREFRAME_SYSTEM_PROMPT, "phrase": "Charts are earned",
+        "good": lambda: validate_wireframe(GOOD_WIREFRAME, set()),
+        # An unresolved component reference — structural, never touches the render.
+        "bad": lambda: validate_wireframe({**GOOD_WIREFRAME, "regions": [
+            {"id": "x", "label": "X", "components": [{"component": "made_up_widget"}]}]}, set()),
     },
 }
 
@@ -180,9 +204,87 @@ def main():
     for type_value in RENDERED_TYPES:
         check(f"{type_value}: has a renderer registry entry", f"{type_value}:" in registry)
 
+    _check_ai_crafted_html()
+
     passed = sum(results)
     print(f"\nResult: {passed}/{len(results)} checks passed")
     sys.exit(0 if passed == len(results) else 1)
+
+
+class _QueueLLM:
+    """A pure stand-in for the render loop: returns a preset sequence of JSON
+    actions, one per chat_json call, and remembers the system prompt it was
+    shown (so the frozen-nav injection can be asserted). Not a real LLM — keeps
+    this script LLM-free while still exercising craft_html's control flow."""
+
+    def __init__(self, seq):
+        self.seq = list(seq)
+        self.seen_system = ""
+
+    def chat_json(self, messages, usage, name="x", **kw):
+        self.seen_system = messages[0]["content"]
+        usage.record(10, 5, "stub")
+        return self.seq.pop(0) if self.seq else {"action": "finalize", "html": ""}
+
+
+def _check_ai_crafted_html():
+    """The AI-crafted-HTML-rendering requirement's own mechanics (§3/§4/§7):
+    the deterministic lint, the draft→lint→revise→finalize loop, per-render
+    token consistency, and frozen-navigation pinning — all pure, no DB/LLM."""
+    from app.core.llm import UsageTracker
+
+    print("\n— AI-crafted HTML rendering: deterministic lint (§3.3) —")
+    dirty = '<div class="bg-[#123456]"><script>x</script><img src="a"></div>'
+    violations = lint_html(dirty)
+    rules = " ".join(violations)
+    check("lint flags a hardcoded hex color", "hardcoded-color" in rules)
+    check("lint flags a <script> tag", "script-tag" in rules)
+    check("lint flags a missing alt attribute", "missing-alt-text" in rules)
+    check("lint passes clean token-driven HTML",
+          lint_html('<div class="bg-[var(--card)] text-[var(--foreground)]">ok</div>') == [])
+
+    print("\n— AI-crafted HTML rendering: draft→lint→revise→finalize loop (§3) —")
+    dirty_html = '<div class="bg-[#abcdef] p-[var(--space-section)]">Draft</div>'
+    clean_html = '<div class="bg-[var(--card)] p-[var(--space-section)]">Revised</div>'
+    loop = _QueueLLM([
+        {"action": "get_layout_template", "archetype": "other"},
+        {"action": "submit_draft", "html": dirty_html},   # lint flags it
+        {"action": "submit_draft", "html": clean_html},   # revised, clean
+        {"action": "finalize", "html": clean_html},
+    ])
+    out = craft_html(loop, UsageTracker(), artifact_type="wireframe",
+                     content={"screen": "S", "archetype": "other", "regions": []},
+                     archetype="other", name="verify")
+    check("loop revises past a lint violation and finalizes the clean HTML",
+          out is not None and "Revised" in out and "#abcdef" not in out)
+    check("finalized render is self-contained (baked :root token block)",
+          bool(out) and out.startswith("<style>:root"))
+
+    print("\n— AI-crafted HTML rendering: consistency vs. per-render craft (§7) —")
+    token_block = css_root_block(resolve_tokens(None))
+    body_a = '<div class="bg-[var(--card)]">Screen A</div>'
+    body_b = '<div class="bg-[var(--card)]">Screen B, laid out differently</div>'
+    render_a = craft_html(_QueueLLM([{"action": "finalize", "html": body_a}]),
+                          UsageTracker(), artifact_type="wireframe",
+                          content={"screen": "A", "archetype": "other", "regions": []},
+                          name="verify")
+    render_b = craft_html(_QueueLLM([{"action": "finalize", "html": body_b}]),
+                          UsageTracker(), artifact_type="wireframe",
+                          content={"screen": "B", "archetype": "other", "regions": []},
+                          name="verify")
+    check("two renders share an identical token block (deterministic consistency)",
+          render_a.startswith(token_block) and render_b.startswith(token_block))
+    check("two renders are NOT byte-identical (real per-render craft, not a template)",
+          render_a != render_b)
+
+    print("\n— AI-crafted HTML rendering: frozen navigation (§4.2) —")
+    nav = [{"id": "accounts", "label": "Accounts_Nav_Marker", "children": []}]
+    frozen = _QueueLLM([{"action": "finalize", "html": '<div>x</div>'}])
+    craft_html(frozen, UsageTracker(), artifact_type="wireframe",
+               content={"screen": "S", "archetype": "dashboard", "regions": []},
+               archetype="dashboard", frozen_nav=nav, name="verify")
+    check("approved IA navigation is injected into the render prompt (pinned, not invented)",
+          "Accounts_Nav_Marker" in frozen.seen_system and "FROZEN NAVIGATION" in frozen.seen_system)
 
 
 def _raises_filenotfound(fn) -> bool:

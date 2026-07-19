@@ -15,13 +15,20 @@ import { EdgeCasesDoc } from './EdgeCasesDoc';
 import { ImpactAnalysisDoc } from './ImpactAnalysisDoc';
 import { FlowCanvas } from './FlowCanvas';
 import { IACanvas } from './IACanvas';
+import { withCraftedHtml } from './CraftedHtml';
 
 // Keys are the canonical stored artifact types (backend UXArtifactType,
 // app/tools/base.py) — e.g. `user_story`, not the requirement doc's
 // aspirational `user_story_set`. The store is the source of truth.
+//
+// persona / user_story / wireframe display their model-authored `rendered_html`
+// (requirement: ai-crafted-html-rendering §6), falling back to a deterministic
+// view over layer-1 JSON when a render is absent. wireframe has no deterministic
+// fallback yet (Phase 5) — it shows the "switch to JSON" notice until then.
 const RENDERERS: Record<string, FC<RendererProps>> = {
-  persona: PersonaCard,
-  user_story: UserStorySet,
+  persona: withCraftedHtml(PersonaCard),
+  user_story: withCraftedHtml(UserStorySet),
+  wireframe: withCraftedHtml(),
   edge_case: EdgeCasesDoc,
   impact_analysis: ImpactAnalysisDoc,
   user_flow: FlowCanvas,

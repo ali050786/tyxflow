@@ -241,6 +241,14 @@ def seed(dsn: str | None = None) -> dict:
     created, skipped = [], []
     with get_connection(dsn) as conn:
         with conn.cursor() as cur:
+            # Seed the design system first to satisfy FK constraint on projects
+            cur.execute(
+                "INSERT INTO design_systems (id, name) "
+                "VALUES (%s, %s) ON CONFLICT (id) DO NOTHING",
+                (SYNTH_DESIGN_SYSTEM_ID, DEFAULT_PROJECT_NAME),
+            )
+            (created if cur.rowcount else skipped).append("design_system/synthetic")
+
             # The default project wrapping the seed design system (§4.1).
             # Idempotent: re-running leaves the existing row untouched.
             cur.execute(

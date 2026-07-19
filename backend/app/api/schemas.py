@@ -57,6 +57,9 @@ class ArtifactOut(BaseModel):
     depends_on: List[Dict[str, Any]] = Field(default_factory=list)
     created_by: Dict[str, str]
     reasoning: Optional[str] = None
+    # Model-authored render for persona/user_story/wireframe; NULL for every
+    # other type (requirement: ai-crafted-html-rendering §2).
+    rendered_html: Optional[str] = None
 
 
 class ResumeRequest(BaseModel):
@@ -101,6 +104,10 @@ class RunResult(BaseModel):
 class ProjectCreateRequest(BaseModel):
     """Create a new project (owns a fresh, isolated design system)."""
     name: str = Field(..., min_length=1, max_length=120, description="Project name.")
+    design_system_id: Optional[UUID] = Field(
+        None,
+        description="Optional existing design system to share. If absent, a fresh one is created.",
+    )
 
 
 class ProjectUpdateRequest(BaseModel):

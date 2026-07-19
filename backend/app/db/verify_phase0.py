@@ -67,6 +67,12 @@ def run(keep: bool = False) -> bool:
 
     print("\n-- Hand-built two-artifact chain --")
 
+    # Insert synthetic design system to satisfy FK constraint on artifacts.
+    cur.execute(
+        "INSERT INTO design_systems (id, name) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING",
+        (SYNTH_DESIGN_SYSTEM_ID, "Synthetic Design System"),
+    )
+
     # Persona v1: manual insert satisfying the contract, then approved.
     cur.execute(INSERT_SQL, (
         persona_lineage, 1, None, SYNTH_DESIGN_SYSTEM_ID, BRAND_AURABANK, None,

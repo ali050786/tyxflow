@@ -18,6 +18,7 @@ from app.db import artifacts as store
 from app.tools.base import (
     ToolContext, UXArtifactType, UXTool, context_block, load_expertise, pin,
 )
+from app.tools.html_render import craft_html
 
 # Output contract (Expert-Tool Pattern §2.4) — guard + schema in code; the
 # domain expertise lives in expertise/user_story.md, loaded and prepended.
@@ -93,6 +94,12 @@ class GenerateUserStoriesTool(UXTool):
         rule_rows = store.latest_approved(
             ctx.design_system_id, ctx.brand_id, types=["business_rule"]
         )
+        # Persona + rules ground the story *content*. Design-system rows ground
+        # only the stage-2 render, so they stay out of the content prompt but
+        # are still pinned in depends_on (they were used).
+        ds_rows = store.latest_approved(
+            ctx.design_system_id, ctx.brand_id, types=["token_set", "component"]
+        )
         context_rows = persona_rows + rule_rows
 
         user_prompt = (
@@ -115,6 +122,21 @@ class GenerateUserStoriesTool(UXTool):
         )
         validate_stories(content)
 
+        # Stage 2 (requirement §5): craft the whole story board in this one
+        # call so every card shares one consistent visual style across the set,
+        # then write it atomically with the content. content stays the diffable
+        # source of truth.
+        component_rows = [r for r in ds_rows if r["type"] == "component"]
+        token_set_rows = [r for r in ds_rows if r["type"] == "token_set"]
+        rendered_html = craft_html(
+            ctx.llm, ctx.usage,
+            artifact_type=UXArtifactType.USER_STORY.value,
+            content=content,
+            component_rows=component_rows,
+            token_set_rows=token_set_rows,
+            name=self.name,
+        )
+
         reasoning = (
             f"Generated {len(content['stories'])} user stories for "
             f"'{validated.feature_description}'. "
@@ -125,9 +147,18 @@ class GenerateUserStoriesTool(UXTool):
                      "roles derived from the request alone. "
             )
             + (
-                f"and {len(rule_rows)} approved business rule(s); all pinned in depends_on."
+                f"and {len(rule_rows)} approved business rule(s); all pinned in depends_on. "
                 if rule_rows
-                else "No approved business rules found."
+                else "No approved business rules found. "
+            )
+            + (
+                "Crafted an HTML story-board render grounded in the approved design system."
+                if ds_rows
+                else "Crafted an HTML story-board render from default design tokens "
+                     "(no approved design system yet)."
+                if rendered_html
+                else "HTML render was skipped; the workspace falls back to the "
+                     "deterministic story board."
             )
         )
 
@@ -136,9 +167,10 @@ class GenerateUserStoriesTool(UXTool):
             brand_id=ctx.brand_id,
             type=UXArtifactType.USER_STORY.value,
             content=content,
-            depends_on=pin(context_rows),
+            depends_on=pin(context_rows + ds_rows),
             created_by={"actor_type": "tool", "actor_id": self.name},
             reasoning=reasoning,
+            rendered_html=rendered_html,
         )
 
 

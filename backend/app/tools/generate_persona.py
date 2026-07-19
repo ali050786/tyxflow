@@ -13,6 +13,7 @@ from app.db import artifacts as store
 from app.tools.base import (
     ToolContext, UXArtifactType, UXTool, context_block, load_expertise, pin,
 )
+from app.tools.html_render import craft_html
 
 # The output contract (Expert-Tool Pattern §2.4): the injection guard and the
 # strict JSON schema stay in code, next to the validator that enforces them.
@@ -67,7 +68,8 @@ class GeneratePersonaTool(UXTool):
         # Decide at execution time what approved context to use; proceed
         # regardless of gaps and record what actually got used.
         context_rows = store.latest_approved(
-            ctx.design_system_id, ctx.brand_id, types=["business_rule", "token_set"]
+            ctx.design_system_id, ctx.brand_id,
+            types=["business_rule", "token_set", "component"],
         )
         context_blocks = [context_block(row) for row in context_rows]
 
@@ -89,16 +91,41 @@ class GeneratePersonaTool(UXTool):
         )
         validate_persona(content)
 
+        # Stage 2 (requirement: ai-crafted-html-rendering §5): craft the
+        # persona card's HTML render in this same tool call, grounded in the
+        # project's approved design-system components/tokens, then write it
+        # atomically with the content below. content stays the diffable source
+        # of truth; the render is point-in-time and never able to drift.
+        component_rows = [r for r in context_rows if r["type"] == "component"]
+        token_set_rows = [r for r in context_rows if r["type"] == "token_set"]
+        rendered_html = craft_html(
+            ctx.llm, ctx.usage,
+            artifact_type=UXArtifactType.PERSONA.value,
+            content=content,
+            component_rows=component_rows,
+            token_set_rows=token_set_rows,
+            name=self.name,
+        )
+
         depends_on = pin(context_rows)
         reasoning = (
             f"Generated persona '{content['name']}' for audience "
             f"'{validated.target_audience}' from request context. "
             + (
                 f"Used {len(context_rows)} approved artifacts as grounding "
-                f"({', '.join(sorted({r['type'] for r in context_rows}))}), pinned in depends_on."
+                f"({', '.join(sorted({r['type'] for r in context_rows}))}), pinned in depends_on. "
                 if context_rows
-                else "No approved business rules or token sets found for this "
-                     "design system/brand; generated from the request alone."
+                else "No approved business rules, token sets, or components found "
+                     "for this design system/brand; generated from the request alone. "
+            )
+            + (
+                "Crafted an HTML card render grounded in the approved design system."
+                if (component_rows or token_set_rows)
+                else "Crafted an HTML card render from default design tokens "
+                     "(no approved design system yet)."
+                if rendered_html
+                else "HTML render was skipped; the workspace falls back to the "
+                     "deterministic persona card."
             )
         )
 
@@ -110,6 +137,7 @@ class GeneratePersonaTool(UXTool):
             depends_on=depends_on,
             created_by={"actor_type": "tool", "actor_id": self.name},
             reasoning=reasoning,
+            rendered_html=rendered_html,
         )
 
 

@@ -42,6 +42,13 @@ CREATE TABLE IF NOT EXISTS artifacts (
         ),
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     reasoning         TEXT,
+    -- Model-authored HTML render (requirement: ai-crafted-html-rendering §2).
+    -- NULL for every type that renders deterministically (flow/IA canvas,
+    -- edge_case/impact_analysis Markdown, etc.); populated once at insert time
+    -- for persona/user_story/wireframe. Never updated — a new version is a new
+    -- row, same as the rest of this schema. The eligible-type CHECK is added
+    -- idempotently below so existing databases pick it up too.
+    rendered_html     TEXT,
 
     UNIQUE (lineage_id, version),
     -- parent_version_id is null iff this is version 1 of its lineage.
@@ -49,6 +56,22 @@ CREATE TABLE IF NOT EXISTS artifacts (
     -- A fork must belong to a brand; a shared artifact cannot be a fork (§5.4).
     CHECK (forked_from IS NULL OR brand_id IS NOT NULL)
 );
+
+-- rendered_html: add the column and its eligible-type CHECK idempotently so
+-- databases created before this requirement pick both up on the next migrate
+-- (CREATE TABLE IF NOT EXISTS above only covers fresh databases).
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS rendered_html TEXT;
+DO $$ BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'rendered_html_only_for_eligible_types'
+    ) THEN
+        ALTER TABLE artifacts
+            ADD CONSTRAINT rendered_html_only_for_eligible_types
+            CHECK (rendered_html IS NULL
+                   OR type IN ('persona', 'user_story', 'wireframe'));
+    END IF;
+END $$;
 
 -- Rule 2: at most one approved version per lineage, guaranteed by the database.
 CREATE UNIQUE INDEX IF NOT EXISTS one_approved_per_lineage
@@ -215,14 +238,44 @@ FROM artifacts a;
 -- run it triggered).
 -- ============================================================================
 
+CREATE TABLE IF NOT EXISTS design_systems (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name        TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS projects (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name              TEXT NOT NULL,
-    -- The one design system this project owns (1:1 for now; schema allows more
-    -- later without rework).
+    -- The design system this project belongs to (many projects can share one design system).
     design_system_id  UUID NOT NULL,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Backfill design systems from existing projects before adding constraints
+INSERT INTO design_systems (id, name)
+SELECT DISTINCT design_system_id, 'Design System (' || name || ')'
+FROM projects
+ON CONFLICT (id) DO NOTHING;
+
+-- Backfill design systems from existing artifacts as well, just in case
+INSERT INTO design_systems (id, name)
+SELECT DISTINCT design_system_id, 'Design System (Legacy)'
+FROM artifacts
+ON CONFLICT (id) DO NOTHING;
+
+ALTER TABLE projects
+    DROP CONSTRAINT IF EXISTS projects_design_system_id_fkey,
+    ADD CONSTRAINT projects_design_system_id_fkey
+    FOREIGN KEY (design_system_id) REFERENCES design_systems (id);
+
+CREATE INDEX IF NOT EXISTS idx_projects_design_system
+    ON projects (design_system_id);
+
+ALTER TABLE artifacts
+    DROP CONSTRAINT IF EXISTS artifacts_design_system_id_fkey,
+    ADD CONSTRAINT artifacts_design_system_id_fkey
+    FOREIGN KEY (design_system_id) REFERENCES design_systems (id);
 
 CREATE TABLE IF NOT EXISTS chat_sessions (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),

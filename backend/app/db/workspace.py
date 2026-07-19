@@ -80,6 +80,34 @@ def rename_project(project_id, name: str) -> dict | None:
             return dict(row) if row else None
 
 
+# --- Design Systems ----------------------------------------------------------
+
+DESIGN_SYSTEM_COLS = "id, name, created_at"
+
+def get_design_system(design_system_id) -> dict | None:
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                f"SELECT {DESIGN_SYSTEM_COLS} FROM design_systems WHERE id = %s",
+                (design_system_id,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def create_design_system(name: str, design_system_id=None) -> dict:
+    with get_connection() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            if design_system_id is None:
+                design_system_id = uuid.uuid4()
+            cur.execute(
+                f"INSERT INTO design_systems (id, name) VALUES (%s, %s) "
+                f"RETURNING {DESIGN_SYSTEM_COLS}",
+                (design_system_id, name),
+            )
+            return dict(cur.fetchone())
+
+
 # --- Chat sessions -----------------------------------------------------------
 
 def create_session(project_id) -> dict:

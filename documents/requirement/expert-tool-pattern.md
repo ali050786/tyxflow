@@ -32,13 +32,19 @@ Which approved artifact types this tool reads before generating, via structured 
 
 Most tools are one LLM call: system prompt (§2.1) + context (§2.2) → structured output. That's the default and should not be over-engineered.
 
-Some tools genuinely need more — heavy isolated sub-work (deep research, exhaustive per-node analysis), or a draft-then-critique pass. When a tool needs that, it dispatches its own subagent, exactly the pattern already proven in `generate_edge_cases` → `flow_state_analysis`:
+Beyond the default, there are **two different kinds of depth** — they solve different problems and must not be conflated:
 
-- The subagent runs in an isolated context; only its synthesized result returns to the tool.
+**(a) Subagent dispatch** — for heavy, *isolated* sub-work (deep research, exhaustive per-node analysis) that would bloat the main tool call's context if it ran inline. Proven in `generate_edge_cases` → `flow_state_analysis`:
+
+- The subagent runs in a genuinely separate context; only its synthesized result returns to the dispatching tool.
 - The planner never sees the subagent's raw output or even that it happened — it only sees the finished artifact.
-- Tokens/tracing still count against the run's shared budget and appear as their own span (no separate accounting).
+- Tokens/tracing still count against the run's shared budget and appear as their own span.
 
-Whether a given tool needs this is a per-tool decision made when that tool is built, not a default every tool gets.
+**(b) An internal tool-calling loop** — for a *draft → check → revise → finalize* cycle that needs to stay in one continuous context (the model reasoning about its own draft turn over turn), not isolated from it. This is a real second LLM tool-calling loop, but it is **scoped entirely inside the dispatching tool's own `execute()`** — a small, fixed toolset the tool itself defines and interprets (not registered with the planner, not visible to it), used for exactly one tool call's duration. Proven in `requirement/ai-crafted-html-rendering.md`'s wireframe/persona/user-story generation, adapted from a real working reference implementation (agenticux's `lib/agentTools.ts`): a `get_layout_template`-style tool returning a real starting skeleton, a `submit_draft`-style tool running a deterministic lint and returning violations for the model to react to, and a `finalize`-style terminal call. The loop runs until `finalize`; the planner sees only the one artifact that results, same as (a).
+
+The difference that matters: (a) isolates *context* the main call shouldn't see (a big raw research dump). (b) isolates *iteration* — a bounded, self-correcting draft cycle — while staying in the same context throughout, because the model needs to remember what it tried and why on the next pass, not receive a synthesized summary of someone else's isolated work.
+
+Whether a given tool needs (a), (b), neither, or (rarely) both is a per-tool decision made when that tool is built, not a default every tool gets.
 
 ### 2.4 An output contract + validator
 
@@ -59,7 +65,7 @@ The moment a new artifact type exists, it gets an entry in the frontend renderer
 1. Add the type to the backend `UXArtifactType` enum (`app/tools/base.py`) — this is the single source of truth for the type string (see progress_06's "type-name discovery" lesson: doc names are aspirational, the enum is real).
 2. Write `expertise/<type>.md` — the domain knowledge.
 3. Write the tool: system prompt referencing the expertise doc, context contract (§2.2), input schema (Pydantic), `execute()`.
-4. Decide and document whether it needs subagent dispatch (§2.3). Default: no.
+4. Decide and document whether it needs subagent dispatch, an internal tool-calling loop, both, or neither (§2.3). Default: neither.
 5. Write `validate_<type>()` and call it before `insert_artifact`.
 6. Wire the write via `insert_artifact`, pinning `depends_on` and populating `reasoning`.
 7. Register the tool with the planner (name, description, preconditions, postconditions — the existing `UXTool` base contract).

@@ -349,10 +349,20 @@ def list_projects(request: Request) -> List[ProjectOut]:
 @app.post(f"{settings.API_V1_STR}/projects", response_model=ProjectOut)
 @limiter.limit("20/minute")
 def create_project(request: Request, payload: ProjectCreateRequest) -> ProjectOut:
-    """Create a new project. It owns a FRESH design system id (a new uuid), so
-    its artifacts are isolated from every other project's — retrieval keys on
-    design_system_id, so a fresh id means an empty store the user builds up."""
-    design_system_id = uuid.uuid4()
+    """Create a new project. It can either own a fresh design system, or attach
+    to an existing design system to share its artifacts."""
+    if payload.design_system_id is not None:
+        ds = workspace.get_design_system(payload.design_system_id)
+        if ds is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"design system {payload.design_system_id} not found",
+            )
+        design_system_id = payload.design_system_id
+    else:
+        design_system_id = uuid.uuid4()
+        workspace.create_design_system(payload.name.strip(), design_system_id)
+
     return ProjectOut(**workspace.create_project(payload.name.strip(), design_system_id))
 
 

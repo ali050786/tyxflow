@@ -309,10 +309,11 @@ _FINISH = {
 
 
 def run_mock(graph):
-    print("\n— Registry: six tools live —")
+    print("\n— Registry: all generation tools live —")
     expected = ["generate_persona", "generate_user_stories", "generate_user_flow",
-                "generate_ia", "generate_edge_cases", "run_diff_analysis"]
-    check("TOOL_REGISTRY holds exactly the six tools",
+                "generate_ia", "generate_edge_cases", "generate_wireframe",
+                "run_diff_analysis"]
+    check("TOOL_REGISTRY holds exactly the expected tools",
           list(agent_graph.TOOL_REGISTRY) == expected, str(list(agent_graph.TOOL_REGISTRY)))
 
     fx = build_fixture()

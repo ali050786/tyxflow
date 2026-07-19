@@ -56,3 +56,23 @@ invent a consumer-app persona for a back-office tool.
 - 3–6 entries per list, each a full concrete clause, never a single adjective.
 - Role is a job title as it would appear on an org chart, not a segment name.
 - One persona, one coherent human — not a committee of contradictory needs.
+
+## Rendering the persona card (stage 2)
+
+After the structured persona is decided, you craft its HTML card (the
+`persona_card` archetype). The content is fixed — render every field you were
+given, faithfully; do not drop goals or frustrations to make it fit.
+
+- **One scannable one-pager**, not a phone screen. Identity up top (monogram +
+  name + role), demographics as a compact chip strip, goals and frustrations as
+  a matched two-column pair (they *are* a matched pair — lay them out that way),
+  behaviors as a list, and **design implications given the most visual emphasis**
+  — they are the actionable payoff, so they should read as the card's conclusion,
+  not a footnote.
+- **Let the pairing show.** Goals and frustrations side by side, visually
+  distinct (a calm tint for goals, a cautionary tint for frustrations) so a
+  reader sees the tension at a glance.
+- **No avatar photo.** Use the monogram block in the skeleton — a stock face is
+  AI-slop filler and misrepresents a synthesized persona as a real person.
+- Keep it calm and documentary: this is a reference artifact a team returns to,
+  not a marketing hero. No gradients, no oversized decorative type.

@@ -15,7 +15,7 @@ from app.db.database import get_connection
 COLUMNS = (
     "row_id, lineage_id, version, parent_version_id, design_system_id, "
     "brand_id, forked_from, type, status, content, depends_on, created_by, "
-    "created_at, reasoning"
+    "created_at, reasoning, rendered_html"
 )
 
 
@@ -30,11 +30,17 @@ def insert_artifact(
     brand_id=None,
     forked_from=None,
     lineage_id=None,
+    rendered_html: str | None = None,
 ) -> dict:
     """Insert one artifact row as `draft`.
 
     No lineage_id → a new lineage at version 1. With lineage_id → the next
     version of that lineage, parented on its latest row (rule §5.2.1).
+
+    `rendered_html` is the model-authored render written atomically alongside
+    `content` for persona/user_story/wireframe (requirement: ai-crafted-html-
+    rendering §1.3) — the rows are immutable, so the render must exist before
+    the row does; there is no render-later path. NULL for every other type.
     """
     depends_on = depends_on or []
     with get_connection() as conn:
@@ -58,15 +64,15 @@ def insert_artifact(
                 INSERT INTO artifacts
                     (lineage_id, version, parent_version_id, design_system_id,
                      brand_id, forked_from, type, status, content, depends_on,
-                     created_by, reasoning)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, 'draft', %s, %s, %s, %s)
+                     created_by, reasoning, rendered_html)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'draft', %s, %s, %s, %s, %s)
                 RETURNING {COLUMNS}
                 """,
                 (
                     lineage_id, version, parent_version_id, design_system_id,
                     brand_id, forked_from, type,
                     json.dumps(content), json.dumps(depends_on),
-                    json.dumps(created_by), reasoning,
+                    json.dumps(created_by), reasoning, rendered_html,
                 ),
             )
             return dict(cur.fetchone())

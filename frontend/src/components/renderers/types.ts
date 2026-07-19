@@ -7,6 +7,10 @@
 
 export interface RendererProps {
   content: any;
+  /** Model-authored HTML render for persona/user_story/wireframe (requirement:
+   *  ai-crafted-html-rendering). Absent/null for deterministically-rendered
+   *  types; when present it is displayed in place of a deterministic view. */
+  renderedHtml?: string | null;
   template?: string;
   /** Row id of the artifact being rendered — canvas edits need it to write
    *  a new version of the same lineage. Absent for pure-display renderers. */

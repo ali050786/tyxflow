@@ -216,7 +216,7 @@ export function ArtifactWorkspace({
                 </div>
                 {Renderer && !rawView ? (
                   <div className="mt-2.5">
-                    <Renderer content={selected.content} rowId={selected.id} onEdited={onRefresh} />
+                    <Renderer content={selected.content} renderedHtml={selected.rendered_html} rowId={selected.id} onEdited={onRefresh} />
                   </div>
                 ) : (
                   <pre className="mt-1.5 rounded-lg bg-ink-900 border border-white/8 px-3.5 py-3 text-[11.5px] leading-relaxed text-neutral-300 overflow-x-auto font-mono">

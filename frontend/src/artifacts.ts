@@ -9,6 +9,7 @@ export const mapArtifact = (art: any): Artifact => ({
   created_by_tool: art.created_by?.actor_id ?? 'unknown',
   reasoning: art.reasoning,
   content: art.content,
+  rendered_html: art.rendered_html ?? null,
 });
 
 // Display label for any artifact type. Content shape varies by type

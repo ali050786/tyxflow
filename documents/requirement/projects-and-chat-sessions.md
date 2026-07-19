@@ -4,6 +4,8 @@
 **Scope:** one user (solo, per Technical Document §2 — unchanged). "Many documents" means many uploads/artifacts accumulating in a project, not multiple human users. Multi-user/collaboration is explicitly out of scope here, same as it already is project-wide.
 **Companion docs:** `tyxflow-technical-document.md` §2-§5 (product model, schema), `architecture/agentic-architecture.md`, `requirement/expert-tool-pattern.md`.
 
+**Revision note (post-build discussion):** the original version of this doc treated `design_system_id` as a bare 1:1 attribute of a project. That's superseded by §4.0/§4.1 below: a design system is now its own independent, first-class entity (`design_systems` table), and multiple projects may deliberately share one — many-to-one, not one-to-one. Do not add `UNIQUE` on `projects.design_system_id`; that was considered and explicitly rejected once sharing became a real requirement. This also settles a related question raised in the same discussion: `artifacts` never gets a direct `project_id`, `session_id`, or `chat_message_id` — see §4.5.
+
 ---
 
 ## 1. The problem
@@ -15,14 +17,18 @@ Today there is no `project` concept at all — one hardcoded `design_system_id` 
 ## 2. The container hierarchy
 
 ```
+Design system (independent identity — §4.0)
+ └─ referenced by one or more Projects (many-to-one, sharing is deliberate)
+
 Project
- ├─ one design_system_id (1:1 for now; schema allows more later without rework)
- ├─ Artifacts — shared across the whole project, not scoped to any session
+ ├─ design_system_id → design_systems (many-to-one; NOT unique)
+ ├─ Artifacts — shared across every project that references the same design system,
+ │              not scoped to any project's session
  └─ Chat sessions (many)
      └─ Chat messages (many) — each may reference the run it triggered
 ```
 
-**Artifacts are project-wide, never session-scoped.** A persona created in session 1 is fully visible to session 2 — same design_system_id, same structured-SQL retrieval every tool already uses (`store.latest_approved(...)`). No new plumbing is needed for cross-session continuity; it falls out of the existing architecture for free, because sessions don't hold any memory the artifact store doesn't already hold.
+**Artifacts are project-wide (really: design-system-wide), never session-scoped.** A persona created in session 1 is fully visible to session 2 — same `design_system_id`, same structured-SQL retrieval every tool already uses (`store.latest_approved(...)`). No new plumbing is needed for cross-session continuity; it falls out of the existing architecture for free, because sessions don't hold any memory the artifact store doesn't already hold. The same mechanism is what makes design-system sharing across projects work for free too: two projects pointing at the same `design_system_id` see the same artifacts, with zero special-casing, for exactly the reason cross-session visibility does.
 
 Folders (organizing artifacts within a project) remain a separate, still-open question (`artifact-display-requirements.md` §6) — not resolved by this requirement, not blocking it.
 
@@ -38,16 +44,36 @@ Do not implement a shortcut where recent chat messages get stuffed into a tool's
 
 ## 4. Schema additions
 
+### 4.0 `design_systems` — new, independent identity
+
+Today "a design system" is a bare UUID value with no row of its own, no name, no referential integrity — it just happens to appear as a column value in other tables. This table makes it real, and is what makes deliberate sharing across projects (§2) possible and correctly modeled instead of assumed by convention.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | UUID, PK | |
+| `name` | TEXT | |
+| `created_at` | TIMESTAMPTZ | |
+
+Creatable standalone (no project required to exist) — a design system can be built up before any project references it, per the discussion's "create a design system within a project, or outside one" framing.
+
 ### 4.1 `projects`
 
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | UUID, PK | |
 | `name` | TEXT | |
-| `design_system_id` | UUID | The one design system this project owns (1:1 for now). |
+| `design_system_id` | UUID, **FK → design_systems(id)** | The design system this project works with. **Many-to-one, not unique** — multiple projects may deliberately reference the same design system to share its artifacts. Index: `idx_projects_design_system`. |
 | `created_at` | TIMESTAMPTZ | |
 
-Migration: the existing single `design_system_id` (seed fixture) gets wrapped into one `Project` row so nothing currently working breaks.
+Migration: the existing single `design_system_id` (seed fixture) gets (a) a real `design_systems` row inserted for it, then (b) wrapped into one `Project` row referencing it, so nothing currently working breaks.
+
+**Follow-on, not a schema item:** `POST /projects` currently always mints a brand-new, empty `design_system_id`. Delivering actual sharing needs that endpoint to also accept an existing `design_system_id` to attach to, instead of only ever creating a fresh one. Logic change, not a table change — do in the same pass as convenient, doesn't block the schema migration above.
+
+### 4.5 `artifacts` — one additive constraint, no new columns
+
+`artifacts.design_system_id` gets `REFERENCES design_systems(id)` added — it has no referential integrity today (a bare `UUID NOT NULL`). This is the only change to the `artifacts` table.
+
+**Explicitly rejected, settled in discussion:** no `project_id`, no `session_id`, no `chat_message_id` on `artifacts`, ever. Reasoning, for the record: `project_id` is either redundant (derivable via `design_system_id → design_systems ← projects`) or, once sharing is real, not even well-defined as a single value — an artifact whose design system is shared by two projects legitimately belongs to both, so a single `project_id` column could only ever be wrong about one of them. `session_id` would imply artifacts are session-scoped, which directly contradicts the cross-session-visibility guarantee this whole requirement is built on and verifies. `chat_message_id` has no reason to exist — provenance (which run produced an artifact) is already available via `runs.result_summary.artifacts_created`, the reverse direction, without adding any column at all.
 
 ### 4.2 `chat_sessions`
 
@@ -113,7 +139,10 @@ Auto-generate `chat_sessions.title` from the first user message in that session 
 
 ## 8. Checklist — what to build
 
-1. `projects` table + migration wrapping the existing seed design system into one project row.
+0. `design_systems` table; migration inserts a row for the existing synthetic design system before the default project is created (§4.0).
+1. `projects` table + FK to `design_systems` (many-to-one, no `UNIQUE`) + migration wrapping the existing seed design system into one project row referencing it.
+1a. `artifacts.design_system_id` gets `REFERENCES design_systems(id)` added (§4.5) — the one change to that table.
+1b. (Follow-on, not blocking) `POST /projects` accepts an optional existing `design_system_id` to enable deliberate sharing, instead of always minting a fresh one.
 2. `chat_sessions` table; `POST /projects/{id}/sessions` (create, auto-titled on first message), `GET /projects/{id}/sessions` (list, sorted by `updated_at`).
 3. `chat_messages` table; persisted on every user message and every assistant reply; `run_id` linked when applicable.
 4. `runs` table; written at run start (`running`) and updated at run end (`completed` / `awaiting_review` / `out_of_budget` / `failed`) with `result_summary`. `run_id` continues to equal the LangGraph checkpoint key — no change to existing run execution, only a durable record added alongside it.
