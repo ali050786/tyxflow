@@ -229,8 +229,9 @@ class RunDiffAnalysisTool(UXTool):
         if row is None:
             raise ValueError(
                 "no staged change found: there is no draft that revises an "
-                "approved lineage. Stage the change first (e.g. "
-                "generate_user_flow with revise=true), then run diff analysis."
+                "approved lineage. Stage the change first (read the current "
+                "version, then stage_artifact with its lineage_id), then "
+                "run diff analysis."
             )
         return dict(row)
 

@@ -432,18 +432,22 @@ def check_review_park_resume(client, headers, conn, project_id):
                                     "staged_row_id": staged,
                                 }}]}
 
+    # The staged cut goes through the workbench write path (stage_artifact
+    # with the existing lineage_id) — generate_user_flow retired in B5; the
+    # engine mechanics under test here (park, decision resume) are unchanged.
     scripted = ScriptedToolLLM(
         [
             {"content": "Staging the cut as a new draft version first.",
-             "tool_calls": [{"id": "call_flow_1", "name": "generate_user_flow",
+             "tool_calls": [{"id": "call_flow_1", "name": "stage_artifact",
                              "arguments": {
-                                 "flow_description": "cut registration to 5 screens",
-                                 "revise": True,
-                                 "revise_lineage_id": str(flow["lineage_id"]),
+                                 "type": "user_flow",
+                                 "content": FLOW5_JSON,
+                                 "lineage_id": str(flow["lineage_id"]),
+                                 "reasoning": "cut registration to 5 screens",
                              }}]},
             diff_call,
         ],
-        {"generate_user_flow": FLOW5_JSON},
+        {},
     )
     set_client_override(scripted)
     try:

@@ -25,10 +25,11 @@ from app.tools.generate_edge_cases import (
 )
 from app.tools.generate_ia import IA_SYSTEM_PROMPT, validate_ia
 from app.tools.generate_persona import PERSONA_SYSTEM_PROMPT, validate_persona
-from app.tools.generate_user_flow import FLOW_SYSTEM_PROMPT, validate_flow
 from app.tools.generate_user_stories import (
     STORIES_SYSTEM_PROMPT, validate_stories,
 )
+from app.tools.skills import UseSkillTool
+from app.tools.validators import validate_flow
 from app.tools.generate_wireframe import (
     WIREFRAME_SYSTEM_PROMPT, validate_wireframe,
 )
@@ -137,7 +138,11 @@ CASES = {
             {**GOOD_STORIES["stories"][0], "acceptance_criteria": ["only one"]}]}),
     },
     UXArtifactType.USER_FLOW.value: {
-        "prompt": FLOW_SYSTEM_PROMPT, "phrase": "Edge kinds tell the story",
+        # Retired generator (B5): flows are workbench-built now, so the
+        # expertise reaches the model whole as the use_skill payload — that
+        # payload is this type's "composed prompt" for the §2.1 check.
+        "prompt": UseSkillTool().execute({"name": "user_flow"}, None)["expertise"],
+        "phrase": "Edge kinds tell the story",
         "good": lambda: validate_flow(GOOD_FLOW),
         "bad": lambda: validate_flow({**GOOD_FLOW, "edges": [
             e for e in GOOD_FLOW["edges"] if e["kind"] not in ("cancel", "error")]}),
@@ -180,7 +185,8 @@ def main():
     for type_value, case in CASES.items():
         doc = load_expertise(type_value)
         check(f"{type_value}: expertise doc loads, non-empty", bool(doc))
-        check(f"{type_value}: expertise injected into the system prompt",
+        check(f"{type_value}: expertise reaches the model whole (composed "
+              f"prompt, or the use_skill payload for retired generators)",
               case["phrase"] in case["prompt"] and doc.split("\n", 1)[0] in case["prompt"])
 
     check("load_expertise raises loudly for a missing type (incomplete ≠ silent)",

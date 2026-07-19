@@ -35,7 +35,6 @@ from app.tools.base import ToolContext, UXTool
 from app.tools.generate_edge_cases import GenerateEdgeCasesTool
 from app.tools.generate_ia import GenerateIATool
 from app.tools.generate_persona import GeneratePersonaTool
-from app.tools.generate_user_flow import GenerateUserFlowTool
 from app.tools.generate_user_stories import GenerateUserStoriesTool
 from app.tools.generate_wireframe import GenerateWireframeTool
 from app.tools.ask_designer import AskDesignerTool
@@ -46,19 +45,16 @@ from app.tools.workbench import WORKBENCH_READ_TOOLS
 
 logger = logging.getLogger(__name__)
 
-# The existing seven generator tools, exactly as they are (Phase A changed
-# the engine, not the tools), plus the Phase B workbench: the READ tools
-# (slice B1 — search, read, brief, impact walk, staleness, diff), the
-# single write tool stage_artifact (slice B2 — validators as a feedback
-# loop, depends_on honesty check, idempotent on replay), first-class
-# clarification ask_designer (slice B3 — parks the session on user input
-# exactly like it parks on review), and use_skill (slice B4 — full
-# expertise docs on demand; only one-line descriptions ride in the prompt).
+# The Phase B workbench (read tools B1, stage_artifact B2, ask_designer B3,
+# use_skill B4) plus the surviving generator tools. Generators retire one
+# type per slice as the workbench proves parity (B5+): user_flow retired in
+# B5 — flows are now built by the workbench path (search → read →
+# use_skill('user_flow') → stage_artifact), which is the retirement
+# template for the remaining types.
 TOOL_REGISTRY: Dict[str, UXTool] = {
     tool.name: tool for tool in [
         GeneratePersonaTool(),
         GenerateUserStoriesTool(),
-        GenerateUserFlowTool(),
         GenerateIATool(),
         GenerateEdgeCasesTool(),
         GenerateWireframeTool(),
@@ -112,13 +108,18 @@ every requested item exists.
 When a tool should build on an artifact produced earlier in THIS turn (still \
 a draft), pass its row_id in that tool's *_row_ids argument; otherwise leave \
 those arguments empty — tools find the latest approved artifacts themselves.
+- user_flow artifacts have NO generator: build them with the workbench \
+path — read what the flow builds on (read_artifact), load the craft \
+(use_skill with name user_flow) and follow its house method, then \
+stage_artifact with type user_flow, pinning what you read in depends_on.
 - When the request implies CHANGING existing approved state (cut, reduce, \
 modify, redesign, remove), never treat it as fresh generation: first stage \
-the change as a draft new version (e.g. generate_user_flow with \
-revise=true), then call run_diff_analysis with the staged row_id. If the \
-blast radius requires it, the session pauses for one consolidated human \
-review on its own; when the decision arrives, act on it (normally: \
-summarize the outcome and stop).
+the change as a draft new version — read the current version with \
+read_artifact, keep every surviving node/section id verbatim, and \
+stage_artifact with the existing lineage_id — then call run_diff_analysis \
+with the staged row_id. If the blast radius requires it, the session \
+pauses for one consolidated human review on its own; when the decision \
+arrives, act on it (normally: summarize the outcome and stop).
 - If a tool failed twice with the same error, stop and report it honestly. \
 If no available tool applies, say so plainly instead of forcing a call.
 - To finish, reply with a short plain-text summary of what was produced (for \

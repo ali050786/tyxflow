@@ -123,7 +123,41 @@ load the craft (B4), stage the artifact (B2).
   only in the prompt; drop-a-file works live; unknown skills error
   actionably.
 
-Still to come in Phase B: generator retirement (B5+),
+**Slice B5 — retire the flow generator (2026-07-19)**
+
+The first generator retirement, and the template for the rest: flows are
+now built by the workbench path — search/read what the flow builds on,
+`use_skill("user_flow")` for the house method, `stage_artifact` with
+honest pins — instead of a monolithic one-shot tool.
+
+**Removed**
+
+- `generate_user_flow.py` (the tool, its module prompt, the revise
+  addendum, and `flow_to_mermaid`, which had no remaining callers — the
+  canvas renders flows itself). The registry drops to 15 tools. The
+  system prompt's revision rule now describes the workbench path (read
+  the current version → keep surviving ids verbatim → `stage_artifact`
+  with the existing lineage_id → `run_diff_analysis`), and tells the
+  model flows have no generator.
+
+**Changed**
+
+- `validate_flow` (+ its node/edge-kind vocabulary) physically moved to
+  the new `app/tools/validators.py` — the contract survives the tool.
+  `stage_artifact` and the canvas edit endpoint import the one shared
+  function; retired types' validators accumulate here at each B5b slice.
+- `verify_v2_phaseA` stages its blast-radius cut via `stage_artifact`
+  (the engine mechanics under test are unchanged); `verify_expert_pattern`
+  checks the retired type's expertise via its use_skill payload instead
+  of a generator prompt.
+- `verify_v2_phaseB5.py` — the slice's green checkpoint (13 checks): the
+  workbench sequence (read → use_skill → stage) produces a validated
+  draft flow with honest pins and the generator's quality bar (branch
+  coverage); a happy-path-only draft is still rejected; the old tool is
+  gone from registry, disk, and imports.
+
+Still to come in Phase B: remaining generator retirements (B5b — one
+type per session: stories, IA, edge cases, persona, wireframe),
 conversation-as-memory (B6), guidance docs (B7).
 
 ### v2 Phase A — the loop and the stream (2026-07-19)

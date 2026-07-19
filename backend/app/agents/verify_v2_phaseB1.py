@@ -43,8 +43,10 @@ PASS, FAIL = "✓", "✗"
 results: list[bool] = []
 
 READ_TOOL_NAMES = [t.name for t in WORKBENCH_READ_TOOLS]
+# The generators still in service (B5+ retires one type per slice —
+# generate_user_flow went in B5; flows are workbench-built now).
 GENERATOR_NAMES = [
-    "generate_persona", "generate_user_stories", "generate_user_flow",
+    "generate_persona", "generate_user_stories",
     "generate_ia", "generate_edge_cases", "generate_wireframe",
     "run_diff_analysis",
 ]
@@ -101,10 +103,11 @@ def check_registry():
     check("all six workbench read tools are in the loop's registry",
           all(n in reg for n in READ_TOOL_NAMES),
           str([n for n in READ_TOOL_NAMES if n not in reg]))
-    check("the seven generator tools are all still registered",
+    check("the surviving generator tools are all still registered",
           all(n in reg for n in GENERATOR_NAMES),
           str([n for n in GENERATOR_NAMES if n not in reg]))
-    check("registry holds all 13 B1-era tools (later slices may add more)",
+    check("registry holds the read tools + surviving generators "
+          "(later slices add and retire)",
           set(READ_TOOL_NAMES) | set(GENERATOR_NAMES) <= set(reg),
           str(sorted(reg)))
     native = {d["name"] for d in agent_loop.native_tool_definitions()}
