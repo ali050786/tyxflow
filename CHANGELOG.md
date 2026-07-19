@@ -292,9 +292,18 @@ honest pins.
 - `verify_v2_phaseB5b_wireframe.py` — the slice's green checkpoint
   (14 checks).
 
-Still to come in Phase B: remaining generator retirement (B5b —
-edge cases),
-conversation-as-memory (B6), guidance docs (B7).
+**Slice B5b — evaluate edge_cases generator retirement (2026-07-19)**
+
+The final monolithic generator, `generate_edge_cases.py`, was evaluated
+for retirement to the workbench path. It was **preserved in service**
+and not retired. The workbench cannot currently replicate its analytical
+depth (the `flow_state_analysis` subagent's exhaustive node-by-node
+walk) without bloating the main loop. Retirement is deferred to Phase C
+(slice C1), when first-class subagents are added to the workbench.
+The loop registry remains at 11 tools.
+
+Still to come in Phase B: conversation-as-memory (B6), guidance
+docs (B7).
 
 ### v2 Phase A — the loop and the stream (2026-07-19)
 
