@@ -302,8 +302,19 @@ walk) without bloating the main loop. Retirement is deferred to Phase C
 (slice C1), when first-class subagents are added to the workbench.
 The loop registry remains at 11 tools.
 
-Still to come in Phase B: conversation-as-memory (B6), guidance
-docs (B7).
+**Slice B6 — conversation as memory and compaction (2026-07-19)**
+
+The loop now retains conversation context across turns within a session leg, with a two-stage compaction strategy to bound the context window (Architecture §7).
+
+**Added**
+
+- `COMPACTION_BUDGET_CHARS` (400,000) and `TOOL_RESULT_CAP_CHARS` (40,000) limits in `app.core.config.py`.
+- **Stage 1 (Truncation)**: Individual oversized tool results are immediately capped at `TOOL_RESULT_CAP_CHARS` when appended to the context. A `[truncated — re-read for full content]` notice is appended to prompt the model to fetch specifics if needed.
+- **Stage 2 (Compaction)**: When the total context size exceeds `COMPACTION_BUDGET_CHARS`, older tool result contents are entirely replaced with `[compacted]` until the budget is met. The rest of the conversation and tool execution history is retained.
+- `_append_uncompacted` and `compact_messages` logic in `app.agents.loop.py`, ensuring context is incrementally assembled in the loop from `list_events(after_seq)`.
+- `verify_v2_phaseB6.py` — the slice's green checkpoint (8 checks, scripted LLM, rolled back). Verifies that the LLM sees previous turns (cross-turn memory), that large artifacts trigger stage 1 capping, and that stage 2 budget exhaustion trims the oldest tool result while retaining conversation flow. Also verifies parked-state resumes (ask_designer).
+
+Still to come in Phase B: guidance docs (B7).
 
 ### v2 Phase A — the loop and the stream (2026-07-19)
 

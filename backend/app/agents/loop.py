@@ -143,34 +143,31 @@ def native_tool_definitions() -> List[dict]:
     return [t.to_llm_tool_definition() for t in TOOL_REGISTRY.values()]
 
 
-def assemble_messages(events: List[dict], env_block: str
-                      ) -> Tuple[List[dict], List[dict]]:
-    """Rebuild the model-facing message list from the event log (Phase A
-    context assembly: system prompt + environment brief + the current turn's
-    conversation — cross-turn memory arrives in Phase B).
+def compact_messages(messages: List[dict]) -> List[dict]:
+    """Compaction Stage 2: Trim oldest tool results when budget is exceeded."""
+    total_chars = sum(
+        len(m.get("content") or "") +
+        (len(json.dumps(m["tool_calls"])) if m.get("tool_calls") else 0)
+        for m in messages
+    )
+    if total_chars <= settings.COMPACTION_BUDGET_CHARS:
+        return messages
 
-    Only events after the last `turn.finished` are in scope: a finished turn
-    cold-starts the next one (v1 semantics, kept deliberately), while a
-    parked turn's context survives the park.
+    compacted = list(messages)
+    for i in range(1, len(compacted)):
+        if total_chars <= settings.COMPACTION_BUDGET_CHARS:
+            break
+        msg = compacted[i]
+        if msg["role"] == "tool" and msg.get("content") != "[compacted]":
+            saved = len(msg.get("content") or "") - len("[compacted]")
+            if saved > 0:
+                compacted[i] = {**msg, "content": "[compacted]"}
+                total_chars -= saved
+    return compacted
 
-    Also returns the DANGLING tool calls: calls the model issued whose
-    results never landed (worker died mid-batch). Replay executes those
-    exactly once before calling the model again.
-    """
-    start = 0
-    for i, ev in enumerate(events):
-        if ev["type"] == "turn.finished":
-            start = i + 1
 
-    messages: List[dict] = [
-        # Skills catalogue (B4): one line per expertise doc, assembled fresh
-        # so a dropped file appears without a restart. Full content enters
-        # context only through a use_skill tool result.
-        {"role": "system",
-         "content": SYSTEM_PROMPT + "\n" + skills_block() + "\n\n" + env_block}
-    ]
-    pending: Dict[str, dict] = {}
-    for ev in events[start:]:
+def _append_uncompacted(messages: List[dict], pending: Dict[str, dict], new_events: List[dict]) -> None:
+    for ev in new_events:
         etype, p = ev["type"], ev["payload"]
         if etype == "turn.started":
             messages.append({"role": "user", "content": p["text"]})
@@ -187,10 +184,13 @@ def assemble_messages(events: List[dict], env_block: str
                     pending[c["id"]] = c
             messages.append(msg)
         elif etype == "tool.finished":
+            result_str = json.dumps(p["result"])
+            if len(result_str) > settings.TOOL_RESULT_CAP_CHARS:
+                result_str = result_str[:settings.TOOL_RESULT_CAP_CHARS] + "\n\n[truncated — re-read for full content]"
             messages.append({
                 "role": "tool",
                 "tool_call_id": p["tool_call_id"],
-                "content": json.dumps(p["result"]),
+                "content": result_str,
             })
             pending.pop(p["tool_call_id"], None)
         elif etype == "review.resolved":
@@ -202,7 +202,31 @@ def assemble_messages(events: List[dict], env_block: str
         elif etype == "budget.warning":
             messages.append({"role": "user", "content": p["message"]})
 
-    return messages, list(pending.values())
+
+def _build_uncompacted(events: List[dict], env_block: str) -> Tuple[List[dict], Dict[str, dict]]:
+    messages: List[dict] = [
+        {"role": "system",
+         "content": SYSTEM_PROMPT + "\n" + skills_block() + "\n\n" + env_block}
+    ]
+    pending: Dict[str, dict] = {}
+    _append_uncompacted(messages, pending, events)
+    return messages, pending
+
+
+def assemble_messages(events: List[dict], env_block: str
+                      ) -> Tuple[List[dict], List[dict]]:
+    """Rebuild the model-facing message list from the event log (Phase B
+    context assembly: cross-turn memory + compaction).
+
+    Events across the whole session are processed.
+    Compaction is applied to limit context size.
+
+    Also returns the DANGLING tool calls: calls the model issued whose
+    results never landed (worker died mid-batch). Replay executes those
+    exactly once before calling the model again.
+    """
+    messages, pending = _build_uncompacted(events, env_block)
+    return compact_messages(messages), list(pending.values())
 
 
 class TurnRunner:
@@ -288,9 +312,28 @@ class TurnRunner:
         )
         wrap_up_reason: Optional[str] = None
 
+        after_seq = 0
+        uncompacted_messages = []
+        pending_dict = {}
+
         while True:
-            events = control.list_events(self.session_id)
-            messages, dangling = assemble_messages(events, self.env_block)
+            new_events = control.list_events(self.session_id, after_seq=after_seq)
+            if not uncompacted_messages:
+                uncompacted_messages, pending_dict = _build_uncompacted(new_events, self.env_block)
+            else:
+                _append_uncompacted(uncompacted_messages, pending_dict, new_events)
+            
+            if new_events:
+                after_seq = new_events[-1]["seq"]
+
+            # Assertion to prove correctness of incremental assembly
+            all_events = control.list_events(self.session_id)
+            canon_msgs, canon_dangling = assemble_messages(all_events, self.env_block)
+            messages = compact_messages(uncompacted_messages)
+            dangling = list(pending_dict.values())
+
+            assert messages == canon_msgs, "Incremental context assembly diverged!"
+            assert dangling == canon_dangling, "Incremental dangling diverged!"
 
             # Crash replay: finish the calls whose results never landed
             # before consulting the model again. Completed calls are already

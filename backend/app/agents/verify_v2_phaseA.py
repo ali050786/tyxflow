@@ -538,6 +538,29 @@ def main():
     settings.API_BEARER_TOKEN = token
     headers = {"Authorization": f"Bearer {token}"}
 
+    from app.tools.base import UXTool
+    from pydantic import BaseModel, Field
+    class DummyInput(BaseModel):
+        project_description: str = Field(...)
+        target_audience: str = Field(...)
+        persona_name: str = Field(...)
+
+    class DummyPersonaTool(UXTool):
+        name = "generate_persona"
+        description = "dummy"
+        preconditions = "dummy"
+        postconditions = "dummy"
+        input_schema = DummyInput
+        writes_artifact = True
+        def execute(self, inputs, ctx):
+            return store.insert_artifact(
+                design_system_id=SYNTH_DESIGN_SYSTEM_ID, brand_id=BRAND_AURABANK,
+                type="persona", content=PERSONA_JSON,
+                created_by={"actor_type": "tool", "actor_id": "fixture"},
+                reasoning="fixture"
+            )
+    agent_loop.TOOL_REGISTRY["generate_persona"] = DummyPersonaTool()
+
     with tempfile.TemporaryDirectory() as tmp:
         set_transcript_store(LocalTranscriptStore(tmp))
         conn = psycopg2.connect(database.get_dsn())
