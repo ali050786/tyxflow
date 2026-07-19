@@ -39,14 +39,16 @@ from app.tools.generate_user_flow import GenerateUserFlowTool
 from app.tools.generate_user_stories import GenerateUserStoriesTool
 from app.tools.generate_wireframe import GenerateWireframeTool
 from app.tools.run_diff_analysis import RunDiffAnalysisTool
+from app.tools.stage_artifact import StageArtifactTool
 from app.tools.workbench import WORKBENCH_READ_TOOLS
 
 logger = logging.getLogger(__name__)
 
 # The existing seven generator tools, exactly as they are (Phase A changed
-# the engine, not the tools), plus the Phase B workbench READ tools (slice
-# B1): the model can now look around the store — search, read, brief,
-# impact walk, staleness, diff — before and between generations.
+# the engine, not the tools), plus the Phase B workbench: the READ tools
+# (slice B1 — search, read, brief, impact walk, staleness, diff) and the
+# single write tool stage_artifact (slice B2 — validators as a feedback
+# loop, depends_on honesty check, idempotent on replay).
 TOOL_REGISTRY: Dict[str, UXTool] = {
     tool.name: tool for tool in [
         GeneratePersonaTool(),
@@ -57,6 +59,7 @@ TOOL_REGISTRY: Dict[str, UXTool] = {
         GenerateWireframeTool(),
         RunDiffAnalysisTool(),
         *WORKBENCH_READ_TOOLS,
+        StageArtifactTool(),
     ]
 }
 
@@ -67,7 +70,12 @@ you never do. The workbench read tools (search_artifacts, read_artifact, \
 get_design_system_brief, walk_impact, get_staleness, run_diff) only look \
 around the store and never write anything — use them freely to ground your \
 work in what already exists; they never count as producing an artifact. \
-Decide which tools to call, in what order, using their schemas natively.
+stage_artifact writes ONE draft row from content you crafted yourself: read \
+what it builds on first and pin exactly those rows in depends_on (unread \
+pins are rejected); if its validator fails, fix the content and call it \
+again. When a generator tool directly matches the request, prefer the \
+generator. Decide which tools to call, in what order, using their schemas \
+natively.
 
 Rules of engagement:
 - THE REQUEST DEFINES THE SCOPE — this is the rule weak plans break most. \
@@ -265,6 +273,7 @@ class TurnRunner:
             llm=llm, usage=self.usage,
             design_system_id=self.project["design_system_id"],
             brand_id=self.brand_id,
+            session_id=self.session_id,
         )
         wrap_up_reason: Optional[str] = None
 
@@ -378,6 +387,11 @@ class TurnRunner:
 
         row = None
         pending_review = None
+        # The harness stamps every call with its transcript identity — the
+        # idempotency key stage_artifact uses so a crash-replayed write
+        # re-observes its row instead of inserting a twin (Architecture
+        # §6.1). Same call id on replay → same key.
+        ctx.idempotency_key = f"{self.session_id}:{call['id']}"
         try:
             with step_span(f"tool:{tool.name}", input=call["arguments"]):
                 out = tool.execute(call["arguments"], ctx)

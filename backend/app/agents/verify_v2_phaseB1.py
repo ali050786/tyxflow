@@ -104,7 +104,8 @@ def check_registry():
     check("the seven generator tools are all still registered",
           all(n in reg for n in GENERATOR_NAMES),
           str([n for n in GENERATOR_NAMES if n not in reg]))
-    check("registry holds exactly the 13 expected tools", len(reg) == 13,
+    check("registry holds all 13 B1-era tools (later slices may add more)",
+          set(READ_TOOL_NAMES) | set(GENERATOR_NAMES) <= set(reg),
           str(sorted(reg)))
     native = {d["name"] for d in agent_loop.native_tool_definitions()}
     check("native tool definitions expose every read tool to the model",

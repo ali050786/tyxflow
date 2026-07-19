@@ -47,11 +47,20 @@ class UXArtifactType(str, Enum):
 @dataclass
 class ToolContext:
     """What a tool needs to execute: the LLM, the run's usage tracker (budget
-    rail), and the design-system/brand scope it operates in."""
+    rail), and the design-system/brand scope it operates in.
+
+    `session_id` and `idempotency_key` arrive with the workbench write path
+    (Roadmap Phase B, slice B2): the loop sets `session_id` once per leg and
+    stamps `idempotency_key` per tool call (the transcript identity of that
+    call), so `stage_artifact` can enforce the depends_on-was-read honesty
+    check and make crash-replayed writes re-observe instead of re-insert.
+    Both default None — v1 generators and direct callers ignore them."""
     llm: LLMClient
     usage: UsageTracker
     design_system_id: Any
     brand_id: Any = None
+    session_id: Any = None
+    idempotency_key: Any = None
 
 
 class UXTool(ABC):

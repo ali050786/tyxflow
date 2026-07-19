@@ -36,9 +36,39 @@ no schema change, no writes.
   scripted LLM, rolled back): each read tool returns the correct rows, the
   turn writes nothing, and all seven generators stay registered.
 
-Still to come in Phase B: `stage_artifact` (B2), `ask_designer` (B3),
-skills (B4), generator retirement (B5+), conversation-as-memory (B6),
-guidance docs (B7).
+**Slice B2 — stage_artifact (2026-07-19)**
+
+The workbench write path: one tool stages content the model crafted itself
+as an immutable draft row, with three contracts the generators never had.
+
+- `stage_artifact(type, content, depends_on, lineage_id?, reasoning)`
+  (`app/tools/stage_artifact.py`) — the single write tool. Runs the same
+  per-type validators the generators enforce (persona, stories, flow, IA,
+  edge cases against the pinned flow's nodes, wireframe against approved
+  components); a validation failure comes back as the tool result so the
+  model fixes and retries — the validator is a feedback loop, not a hard
+  stop. Validator functions stay in their generator modules for now
+  (imported, not duplicated); each physically relocates when its generator
+  retires in B5.
+- **depends_on honesty check**: every pin must have actually been put in
+  front of the model this session — read via `read_artifact`, cited as a
+  `get_design_system_brief` source row, or staged earlier this session —
+  computed mechanically from the event log. Unread pins are rejected.
+- **Idempotency on replay**: the loop stamps every tool call with its
+  transcript identity (`session_id:tool_call_id`) via
+  `ToolContext.idempotency_key`; `stage_artifact` stores it inside the
+  `created_by` JSONB (no schema change) and a crash-replayed call
+  re-observes the row it already wrote instead of inserting a twin.
+- Guard rails: `impact_analysis` cannot be staged (only
+  `run_diff_analysis` produces those, deterministically); unknown types,
+  empty content, and blank reasoning are rejected.
+- `verify_v2_phaseB2.py` — the slice's green checkpoint (21 checks,
+  scripted LLM, rolled back): invalid flow → validator errors → corrected
+  on a later turn; unread pin rejected then accepted after the read;
+  replayed staging writes no duplicate and returns the same row_id.
+
+Still to come in Phase B: `ask_designer` (B3), skills (B4), generator
+retirement (B5+), conversation-as-memory (B6), guidance docs (B7).
 
 ### v2 Phase A — the loop and the stream (2026-07-19)
 
