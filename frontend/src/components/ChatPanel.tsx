@@ -11,6 +11,7 @@ import { ArrowUp, Check, ChevronDown, Circle, MessageSquare } from 'lucide-react
 import type { ArtifactChip, ChatMessage } from '../types';
 import { statusDot, typeLabel } from '../artifacts';
 import { ReviewCard } from './ReviewCard';
+import { QuestionCard } from './QuestionCard';
 
 // The v2 loop's hardened path is OpenAI-compatible native tool calling
 // (Architecture §14.5): OpenRouter / DeepSeek / Groq. Claude stays listed but
@@ -30,12 +31,13 @@ interface ChatPanelProps {
   onProviderChange: (provider: string) => void;
   onSend: (text: string) => void;
   onResolveReview: (messageId: string, decision: 'approve' | 'reject') => void;
+  onAnswerQuestion: (messageId: string, answer: string) => void;
   onSelectArtifact: (id: string) => void;
 }
 
 export function ChatPanel({
   messages, isRunning, provider, sessionTitle, onProviderChange,
-  onSend, onResolveReview, onSelectArtifact,
+  onSend, onResolveReview, onAnswerQuestion, onSelectArtifact,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState('');
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -167,6 +169,15 @@ export function ChatPanel({
                   decision={msg.reviewDecision}
                   disabled={isRunning}
                   onDecide={decision => onResolveReview(msg.id, decision)}
+                />
+              )}
+
+              {msg.question && (
+                <QuestionCard
+                  question={msg.question}
+                  answered={!!msg.questionAnswered}
+                  disabled={isRunning}
+                  onAnswer={answer => onAnswerQuestion(msg.id, answer)}
                 />
               )}
             </div>

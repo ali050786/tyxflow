@@ -67,8 +67,38 @@ as an immutable draft row, with three contracts the generators never had.
   on a later turn; unread pin rejected then accepted after the read;
   replayed staging writes no duplicate and returns the same row_id.
 
-Still to come in Phase B: `ask_designer` (B3), skills (B4), generator
-retirement (B5+), conversation-as-memory (B6), guidance docs (B7).
+**Slice B3 — ask_designer (2026-07-19)**
+
+First-class clarification: an underspecified request now gets a short,
+batched, decision-worthy question BEFORE generation (decided posture:
+ask, never guess — Architecture §14.3), instead of a guessed artifact.
+
+- `ask_designer(question, options?)` (`app/tools/ask_designer.py`) — the
+  tool validates and shapes the question; the parking is harness work,
+  mirroring the review pause: the loop emits `question.asked`, sets the
+  session `parked_on_user` (question payload in the session's pending
+  slot — the reload path), persists the question as the assistant's chat
+  message, and ends the leg open (no `turn.finished`).
+- Resume is just the next message on the same session: the parked leg's
+  context survives, so the model sees its own question's tool result and
+  the answer in one conversation — no cold start. The pending slot clears
+  on resume. A review decision or replay on a question park 409s.
+- System prompt: the ask-first posture — batch every open decision into
+  ONE mini-brief with suggested options; never drip one-offs; don't
+  re-ask after the answer; concrete requests don't need a question.
+- Frontend question card (`QuestionCard.tsx`): renders on
+  `question.asked` with one-click option chips; free text in the composer
+  answers too (any message while a card is open marks it answered);
+  a page refresh re-attaches the card from `GET /state`. Timeline labels
+  fixed for non-writing tools (no more "wrote undefined").
+- `verify_v2_phaseB3.py` — the slice's green checkpoint (17 checks,
+  scripted LLM, rolled back, through the real API): a vague request
+  parks with the question reloadable from state; the answer resumes the
+  SAME session and generation proceeds with the full dialogue in
+  context; a malformed ask is a tool error, not a park.
+
+Still to come in Phase B: skills (B4), generator retirement (B5+),
+conversation-as-memory (B6), guidance docs (B7).
 
 ### v2 Phase A — the loop and the stream (2026-07-19)
 

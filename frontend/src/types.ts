@@ -44,6 +44,15 @@ export interface PendingReview {
   needs_review: any[];
 }
 
+// The clarification a parked session surfaces (v2 slice B3: session state
+// `parked_on_user`, event `question.asked`): one batched, decision-worthy
+// question asked BEFORE generation. Answered by a normal message on the
+// same session — an option click or free text in the composer both work.
+export interface PendingQuestion {
+  question: string;
+  options?: string[];
+}
+
 export interface ChatEvent {
   label: string;
   done: boolean;
@@ -69,4 +78,8 @@ export interface ChatMessage {
   // Set once the user acts on this message's review card, so the card
   // renders its outcome instead of live buttons.
   reviewDecision?: 'approve' | 'reject';
+  question?: PendingQuestion;
+  // Set once the user answers this message's question card (option click or
+  // free text), so the card renders as answered instead of live options.
+  questionAnswered?: boolean;
 }

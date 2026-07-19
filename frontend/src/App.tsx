@@ -10,11 +10,13 @@
  * decision resumes it as a new message on the same stream.
  *
  * On session open, persisted messages reload and a session parked_on_review
- * re-attaches its review card from the session's control-plane state.
+ * re-attaches its review card from the session's control-plane state; a
+ * session parked_on_user (ask_designer, slice B3) re-attaches its question
+ * card the same way — the answer is just the next message on the session.
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import type { ArtifactChip, ChatEvent, ChatMessage, PendingReview, Project, Session } from './types';
+import type { ArtifactChip, ChatEvent, ChatMessage, PendingQuestion, PendingReview, Project, Session } from './types';
 import {
   createProject, createSession, getArtifacts, getMessages, getProjects,
   getSessions, getSessionState, postApprove, renameProject,
@@ -90,6 +92,13 @@ export default function App() {
           text: 'This change needs your call before anything is applied.',
           review: state.pending_review as PendingReview,
         });
+      }
+      if (state?.status === 'parked_on_user' && state.pending_review) {
+        // The pending slot carries the ask_designer question while parked.
+        const q = state.pending_review as PendingQuestion;
+        const last = [...list].reverse().find(m => m.role === 'assistant');
+        if (last) { last.question = q; last.text = ''; }
+        else list.push({ id: nextId(), role: 'assistant', text: '', question: q });
       }
       setMessages(list);
     } catch (err) {
@@ -199,6 +208,7 @@ export default function App() {
     let timeline: ChatEvent[] = [];
     let chips: ArtifactChip[] = [];
     let review: PendingReview | undefined;
+    let question: PendingQuestion | undefined;
     let finalText = '';
     let error = false;
 
@@ -223,8 +233,12 @@ export default function App() {
           updateMessage(msgId, { text: '', events: timeline });
           break;
         case 'tool.finished': {
+          // Read tools (B1) and ask_designer (B3) return results without
+          // writing a row — only generator/stage results carry artifact_type.
           const label = p.status === 'success'
-            ? `${p.tool} wrote ${p.result.artifact_type} v${p.result.version} (draft)`
+            ? (p.result.artifact_type
+                ? `${p.tool} wrote ${p.result.artifact_type} v${p.result.version} (draft)`
+                : `${p.tool} done`)
             : `${p.tool} failed: ${p.result.error}`;
           timeline = timeline.map((e, i) =>
             i === timeline.length - 1 && !e.done ? { label, done: true } : e);
@@ -237,6 +251,9 @@ export default function App() {
           break;
         case 'review.requested':
           review = p as PendingReview;
+          break;
+        case 'question.asked':
+          question = p as PendingQuestion;
           break;
         case 'review.resolved':
           timeline = [...timeline, { label: p.outcome, done: true }];
@@ -262,7 +279,7 @@ export default function App() {
     }
     updateMessage(msgId, {
       running: false, text: finalText, error, events: timeline,
-      artifactChips: chips.length > 0 ? chips : undefined, review,
+      artifactChips: chips.length > 0 ? chips : undefined, review, question,
     });
 
     // Refresh from the store so status flips (approved/superseded) show too,
@@ -294,6 +311,10 @@ export default function App() {
       return;
     }
 
+    // Any message sent while a question card is open IS the answer — mark
+    // the card so it stops offering options.
+    setMessages(prev => prev.map(m =>
+      m.question && !m.questionAnswered ? { ...m, questionAnswered: true } : m));
     addMessage({ id: nextId(), role: 'user', text });
     const runMsgId = nextId();
     addMessage({
@@ -310,6 +331,18 @@ export default function App() {
     } finally {
       setIsRunning(false);
     }
+  };
+
+  // Answering an ask_designer question is just the next message on the same
+  // session — the backend un-parks and the model resumes with its question
+  // and this answer both in context. Free text through the composer takes
+  // the identical path; this handler only exists so option clicks mark the
+  // card answered.
+  const answerQuestion = (messageId: string, answer: string) => {
+    const msg = messages.find(m => m.id === messageId);
+    if (!msg?.question || msg.questionAnswered || isRunning) return;
+    updateMessage(messageId, { questionAnswered: true });
+    send(answer);
   };
 
   const resolveReview = async (messageId: string, decision: 'approve' | 'reject') => {
@@ -389,6 +422,7 @@ export default function App() {
           onProviderChange={setProvider}
           onSend={send}
           onResolveReview={resolveReview}
+          onAnswerQuestion={answerQuestion}
           onSelectArtifact={setSelectedId}
         />
         <ArtifactWorkspace

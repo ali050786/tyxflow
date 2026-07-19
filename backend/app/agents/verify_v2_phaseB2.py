@@ -115,8 +115,9 @@ def _results_by_call(events) -> dict:
 def check_registry():
     print("\n— 0. stage_artifact is registered; everything else intact —")
     reg = agent_loop.TOOL_REGISTRY
-    check("stage_artifact is in the loop's registry (14 tools total)",
-          "stage_artifact" in reg and len(reg) == 14, str(sorted(reg)))
+    check("stage_artifact joined the registry without dropping the B1-era "
+          "14 (later slices may add more)",
+          "stage_artifact" in reg and len(reg) >= 14, str(sorted(reg)))
     check("stage_artifact is a write tool (writes_artifact=True)",
           reg["stage_artifact"].writes_artifact)
 

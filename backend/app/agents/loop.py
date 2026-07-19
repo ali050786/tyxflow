@@ -38,6 +38,7 @@ from app.tools.generate_persona import GeneratePersonaTool
 from app.tools.generate_user_flow import GenerateUserFlowTool
 from app.tools.generate_user_stories import GenerateUserStoriesTool
 from app.tools.generate_wireframe import GenerateWireframeTool
+from app.tools.ask_designer import AskDesignerTool
 from app.tools.run_diff_analysis import RunDiffAnalysisTool
 from app.tools.stage_artifact import StageArtifactTool
 from app.tools.workbench import WORKBENCH_READ_TOOLS
@@ -46,9 +47,11 @@ logger = logging.getLogger(__name__)
 
 # The existing seven generator tools, exactly as they are (Phase A changed
 # the engine, not the tools), plus the Phase B workbench: the READ tools
-# (slice B1 — search, read, brief, impact walk, staleness, diff) and the
+# (slice B1 — search, read, brief, impact walk, staleness, diff), the
 # single write tool stage_artifact (slice B2 — validators as a feedback
-# loop, depends_on honesty check, idempotent on replay).
+# loop, depends_on honesty check, idempotent on replay), and first-class
+# clarification ask_designer (slice B3 — parks the session on user input
+# exactly like it parks on review).
 TOOL_REGISTRY: Dict[str, UXTool] = {
     tool.name: tool for tool in [
         GeneratePersonaTool(),
@@ -60,6 +63,7 @@ TOOL_REGISTRY: Dict[str, UXTool] = {
         RunDiffAnalysisTool(),
         *WORKBENCH_READ_TOOLS,
         StageArtifactTool(),
+        AskDesignerTool(),
     ]
 }
 
@@ -78,6 +82,12 @@ generator. Decide which tools to call, in what order, using their schemas \
 natively.
 
 Rules of engagement:
+- WHEN THE REQUEST IS UNDERSPECIFIED ON A DECISION-WORTHY POINT (who it is \
+for, which platform, what tone, which variant), call ask_designer BEFORE \
+generating — asking beats guessing. Batch every open decision into ONE \
+short mini-brief question with suggested options; never drip one-off \
+questions. When the answer arrives, proceed with it — do not re-ask. A \
+request that names its subject concretely does not need a question.
 - THE REQUEST DEFINES THE SCOPE — this is the rule weak plans break most. \
 Before EVERY tool call, re-read the user's message and list the artifact \
 types it explicitly asked for; if an artifact of every requested type \
@@ -404,6 +414,19 @@ class TurnRunner:
                     "result": {"tool": tool.name, "status": "success",
                                **_json_safe(out)},
                 })
+                if getattr(tool, "parks_on_user", False):
+                    # ask_designer (B3): park exactly like the review pause.
+                    # The question payload rides in the session's pending
+                    # slot (the reload path); the answer arrives as the next
+                    # user message and the parked leg's context survives.
+                    pending = {"tool_call_id": call["id"],
+                               "question": out["question"],
+                               "options": out["options"]}
+                    yield self._emit("question.asked", pending)
+                    yield from self._set_state("parked_on_user",
+                                               pending_review=pending)
+                    self._persist_assistant_text(out["question"])
+                    return True
                 control.update_agent_session(
                     self.session_id, steps=self.steps,
                     prompt_tokens=self.usage.prompt_tokens,
@@ -496,6 +519,12 @@ def run_turn(session_id, *, text: Optional[str] = None,
         yield from _resolve_review(runner, sess["pending_review"],
                                    decision, notes)
     elif text:
+        if sess["status"] == "parked_on_user":
+            # The designer's answer to ask_designer: the question is no
+            # longer pending. The parked leg's events carry no turn.finished,
+            # so assembly naturally resumes the same conversation — the
+            # model sees its question's tool result, then this answer.
+            control.update_agent_session(session_id, pending_review=None)
         try:
             workspace.add_message(session_id, "user", text)
             if chat_session.get("title") is None:
