@@ -60,10 +60,15 @@ class UXTool(ABC):
     preconditions: str    # when to use it
     postconditions: str   # when NOT to use it / output expectations
     input_schema: Type[BaseModel]
+    # Generator tools persist one draft row per call and return it (the v1
+    # contract). Workbench READ tools (Roadmap Phase B §6.1) set this False:
+    # execute() returns a plain JSON-able result and the store is untouched.
+    writes_artifact: bool = True
 
     @abstractmethod
     def execute(self, inputs: Dict[str, Any], ctx: ToolContext) -> dict:
-        """Run the tool; returns the artifact row persisted to the store."""
+        """Run the tool; returns the artifact row persisted to the store
+        (writes_artifact=True) or a plain result dict (writes_artifact=False)."""
 
     def to_llm_tool_definition(self) -> Dict[str, Any]:
         return {

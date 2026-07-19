@@ -39,12 +39,14 @@ from app.tools.generate_user_flow import GenerateUserFlowTool
 from app.tools.generate_user_stories import GenerateUserStoriesTool
 from app.tools.generate_wireframe import GenerateWireframeTool
 from app.tools.run_diff_analysis import RunDiffAnalysisTool
+from app.tools.workbench import WORKBENCH_READ_TOOLS
 
 logger = logging.getLogger(__name__)
 
-# The existing seven tools, exactly as they are (Phase A changes the engine,
-# not the tools) — now exposed as NATIVE tool definitions instead of
-# JSON-in-text actions.
+# The existing seven generator tools, exactly as they are (Phase A changed
+# the engine, not the tools), plus the Phase B workbench READ tools (slice
+# B1): the model can now look around the store — search, read, brief,
+# impact walk, staleness, diff — before and between generations.
 TOOL_REGISTRY: Dict[str, UXTool] = {
     tool.name: tool for tool in [
         GeneratePersonaTool(),
@@ -54,13 +56,18 @@ TOOL_REGISTRY: Dict[str, UXTool] = {
         GenerateEdgeCasesTool(),
         GenerateWireframeTool(),
         RunDiffAnalysisTool(),
+        *WORKBENCH_READ_TOOLS,
     ]
 }
 
 SYSTEM_PROMPT = """You are TyxFlow, an agentic system for enterprise UX \
 work. You work against a versioned, dependency-linked artifact store: every \
-tool call writes ONE draft artifact row; humans approve drafts — you never \
-do. Decide which tools to call, in what order, using their schemas natively.
+generator tool call writes ONE draft artifact row; humans approve drafts — \
+you never do. The workbench read tools (search_artifacts, read_artifact, \
+get_design_system_brief, walk_impact, get_staleness, run_diff) only look \
+around the store and never write anything — use them freely to ground your \
+work in what already exists; they never count as producing an artifact. \
+Decide which tools to call, in what order, using their schemas natively.
 
 Rules of engagement:
 - THE REQUEST DEFINES THE SCOPE — this is the rule weak plans break most. \
@@ -373,7 +380,22 @@ class TurnRunner:
         pending_review = None
         try:
             with step_span(f"tool:{tool.name}", input=call["arguments"]):
-                row = tool.execute(call["arguments"], ctx)
+                out = tool.execute(call["arguments"], ctx)
+            if not tool.writes_artifact:
+                # Workbench read tool (B1): the output IS the result — no
+                # artifact row, no artifact.staged, no review path.
+                yield self._emit("tool.finished", {
+                    "tool_call_id": call["id"], "tool": tool.name,
+                    "status": "success",
+                    "result": {"tool": tool.name, "status": "success",
+                               **_json_safe(out)},
+                })
+                control.update_agent_session(
+                    self.session_id, steps=self.steps,
+                    prompt_tokens=self.usage.prompt_tokens,
+                    completion_tokens=self.usage.completion_tokens)
+                return False
+            row = out
             result = {
                 "tool": tool.name, "status": "success",
                 "row_id": str(row["row_id"]),

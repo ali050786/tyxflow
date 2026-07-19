@@ -6,6 +6,40 @@ roadmap phase under `## Unreleased` until a release is cut.
 
 ## Unreleased
 
+### v2 Phase B — the workbench (in progress)
+
+**Slice B1 — read tools (2026-07-19)**
+
+The model can now look around the artifact store instead of relying on
+pre-dumped context: six read-only workbench tools, registered natively in
+the loop alongside the seven generators. Thin adapters over the existing
+`db/artifacts.py` / `db/impact.py` / diff-engine code — no new store logic,
+no schema change, no writes.
+
+- `search_artifacts(query, type?, status?)` — index entries only (id, type,
+  name, status, live staleness flag from the `artifact_staleness` view);
+  never full content; capped at 50 results.
+- `read_artifact(artifact_id, version?)` — full content by row_id, or by
+  lineage_id (latest version or a pinned one).
+- `get_design_system_brief(brand_id?)` — the same token/component brief the
+  HTML renderers use, built from approved `token_set` + `component` rows.
+- `walk_impact(lineage_id)` / `get_staleness(row_id)` — the recursive
+  dependents CTE and the staleness view, exposed read-only.
+- `run_diff(staged_row_id)` — read-only diff of a staged change (structural
+  for flows, key-level otherwise) plus the downstream walk with orphaned
+  edge cases; unlike `run_diff_analysis` it writes no `impact_analysis`
+  artifact and never parks the session.
+- `UXTool.writes_artifact` flag (`app/tools/base.py`): read tools return
+  their result directly; the loop emits no `artifact.staged` and skips the
+  review path for them. Generator tools are byte-identical.
+- `verify_v2_phaseB1.py` — the slice's green checkpoint (28 checks,
+  scripted LLM, rolled back): each read tool returns the correct rows, the
+  turn writes nothing, and all seven generators stay registered.
+
+Still to come in Phase B: `stage_artifact` (B2), `ask_designer` (B3),
+skills (B4), generator retirement (B5+), conversation-as-memory (B6),
+guidance docs (B7).
+
 ### v2 Phase A — the loop and the stream (2026-07-19)
 
 The LangGraph planner/executor graph and the blocking `POST /runs` are gone;
