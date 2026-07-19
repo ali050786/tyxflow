@@ -119,3 +119,6 @@ Thumbs.db
 .env*.local
 *.env
 !*.env.example
+
+# v2 session transcripts (append-only JSONL, local dev)
+backend/transcripts/

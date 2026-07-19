@@ -1,46 +1,61 @@
-"""The v0 request/response shape (roadmap Phase 0; Technical Document §2).
+"""API request/response shapes (Technical Document §2; Roadmap Phase A).
 
-A natural-language request in; a run result out: the artifacts created or
-updated, plus the plan and reasoning that produced them. The frontend renders
-this as chat-left (plan + reasoning log) / artifact-panel-right (artifacts).
+v2: a designer message opens a streamed session turn (SSE event protocol,
+Architecture §11) instead of a blocking run. The artifact/project/session
+CRUD shapes survive from v1 unchanged.
 """
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
-class RunRequest(BaseModel):
-    """A natural-language request against one design system."""
-    request: str = Field(..., min_length=1, description="Natural-language UX request.")
-    session_id: Optional[UUID] = Field(
-        None,
-        description="Chat session this run belongs to. When set, the run is "
-                    "persisted (message + run record) and the design system is "
-                    "resolved from the session's project — the design_system_id "
-                    "field below is IGNORED. Null = legacy unpersisted path.",
-    )
-    design_system_id: Optional[UUID] = Field(
-        None,
-        description="Target design system; defaults to the synthetic fixture in "
-                    "v1. Ignored when session_id is set (the project decides).",
-    )
-    brand_id: Optional[UUID] = Field(
-        None, description="Optional brand scope. Null means shared/brand-agnostic work."
-    )
+class SessionMessageRequest(BaseModel):
+    """One designer turn on a session: a natural-language message, OR the
+    batched decision on a parked consolidated review."""
+    text: Optional[str] = Field(
+        None, min_length=1, description="Natural-language UX request.")
+    decision: Optional[Literal["approve", "reject"]] = Field(
+        None, description="Resolve a parked consolidated review instead of "
+                          "sending text.")
+    notes: Optional[str] = Field(
+        None, description="Optional context for the why-trail (with decision).")
     llm_provider: Optional[Literal["groq", "openrouter", "deepseek", "anthropic"]] = Field(
         None,
-        description="LLM provider for this run (UI dropdown). Null = auto "
+        description="LLM provider for this turn (UI dropdown). Null = auto "
                     "(free harness tiers; Claude is never chosen implicitly).",
     )
 
+    @model_validator(mode="after")
+    def _text_xor_decision(self):
+        if bool(self.text) == bool(self.decision):
+            raise ValueError("provide exactly one of 'text' or 'decision'")
+        return self
 
-class PlanStep(BaseModel):
-    """One step the planner decided on, with the why-trail entry for it."""
-    tool: str
-    args: Dict[str, Any] = Field(default_factory=dict)
-    reasoning: str
+
+class AgentSessionOut(BaseModel):
+    """The v2 control-plane state of a session: the state machine, the current
+    leg's budget counters, and the parked review payload when present."""
+    id: UUID
+    project_id: UUID
+    status: Literal["running", "parked_on_user", "parked_on_review", "done"]
+    prompt_tokens: int
+    completion_tokens: int
+    steps: int
+    pending_review: Optional[Dict[str, Any]] = None
+    llm_provider: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class EventOut(BaseModel):
+    """One persisted session event — the reconnect-replay read path."""
+    session_id: UUID
+    seq: int
+    type: str
+    payload: Dict[str, Any]
+    created_at: datetime
 
 
 class ArtifactOut(BaseModel):
@@ -62,41 +77,12 @@ class ArtifactOut(BaseModel):
     rendered_html: Optional[str] = None
 
 
-class ResumeRequest(BaseModel):
-    """The human's batched call on a paused run's consolidated review."""
-    decision: Literal["approve", "reject"]
-    notes: Optional[str] = Field(
-        None, description="Optional context for the why-trail."
-    )
-
-
 class ArtifactEditRequest(BaseModel):
     """A human canvas edit (Artifact Display §5): the edited layer-1 content
     for a user_flow / ia_decision. It is written as a new human-attributed
     version of the same lineage — never an in-place mutation."""
     content: Dict[str, Any] = Field(..., description="The full edited artifact content.")
     note: Optional[str] = Field(None, description="Optional why-trail note for the edit.")
-
-
-class RunResult(BaseModel):
-    """What a run produced and why. Every run is traceable end-to-end by run_id."""
-    run_id: UUID
-    request: str
-    design_system_id: UUID
-    brand_id: Optional[UUID] = None
-    status: Literal["completed", "failed", "out_of_budget", "awaiting_review"]
-    plan: List[PlanStep]
-    artifacts_created: List[ArtifactOut] = Field(default_factory=list)
-    artifacts_updated: List[ArtifactOut] = Field(default_factory=list)
-    reasoning_log: List[str] = Field(default_factory=list)
-    # Set only when status is awaiting_review: the one consolidated review —
-    # what auto-updates, what needs the human's call. Resume the run with
-    # POST /runs/{run_id}/resume.
-    review: Optional[Dict[str, Any]] = None
-    # Set only for persisted runs (session_id was provided): where the run and
-    # its messages were logged, so the frontend can attach them to the session.
-    session_id: Optional[UUID] = None
-    project_id: Optional[UUID] = None
 
 
 # --- Projects, chat sessions, run history ------------------------------------

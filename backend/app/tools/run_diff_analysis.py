@@ -16,8 +16,8 @@ The blast-radius heuristic decides whether the run may proceed on its own:
 small and unambiguous (every impacted artifact mechanically re-resolvable,
 impact set under the threshold) auto-resolves; anything ambiguous — orphaned
 edge cases, brand forks, or a large impact set — requires ONE consolidated
-human review (batch, don't drip), which the loop enforces by pausing via
-LangGraph interrupt() on the checkpointer.
+human review (batch, don't drip), which the session engine enforces by
+parking the session (`parked_on_review`) until a decision message arrives.
 """
 from typing import Any, Dict, Optional
 

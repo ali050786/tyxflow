@@ -31,10 +31,11 @@ export interface Session {
   updated_at: string;
 }
 
-// The consolidated review a paused run surfaces (Phase 4): what auto-updates,
-// what needs the human's call. One batch, never one-by-one prompts.
+// The consolidated review a parked session surfaces (v2: session state
+// `parked_on_review`): what auto-updates, what needs the human's call. One
+// batch, never one-by-one prompts. Resolved by a decision message on the
+// same session — no separate run/resume identity.
 export interface PendingReview {
-  runId: string;
   change_description: string;
   review_note: string;
   staged_change: any;

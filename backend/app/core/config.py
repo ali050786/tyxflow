@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     # for consolidated review even if every item is mechanically resolvable.
     DIFF_REVIEW_IMPACT_THRESHOLD: int = 4
 
+    # v2 sessions (Roadmap Phase A): append-only JSONL transcripts live here,
+    # behind app/services/transcripts.py — local dir now, object storage in D.
+    TRANSCRIPT_DIR: str = "transcripts"
+
     # Neon Postgres — the single store for everything persistent:
     # artifacts, pgvector embeddings, LangGraph checkpoints.
     DATABASE_URL: Optional[str] = None

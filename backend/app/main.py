@@ -1,19 +1,23 @@
+import json
 import logging
+import queue
+import threading
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from typing import List, Optional
 
-from app.agents import graph as agent_graph
+from app.agents import loop as agent_loop
 from app.api.schemas import (
-    ArtifactEditRequest, ArtifactOut, MessageOut, PlanStep, ProjectCreateRequest,
-    ProjectOut, ProjectUpdateRequest, ResumeRequest, RunRecordOut, RunRequest,
-    RunResult, SessionOut,
+    AgentSessionOut, ArtifactEditRequest, ArtifactOut, EventOut, MessageOut,
+    ProjectCreateRequest, ProjectOut, ProjectUpdateRequest, RunRecordOut,
+    SessionMessageRequest, SessionOut,
 )
 from app.tools.generate_ia import validate_ia
 from app.tools.generate_user_flow import validate_flow
@@ -21,8 +25,8 @@ from app.core.config import settings
 from app.core.llm import LLMNotConfigured
 from app.core.security import BearerTokenMiddleware
 from app.db import artifacts as artifact_store
-from app.db import workspace
-from app.db.seed import BRAND_AURABANK, SYNTH_DESIGN_SYSTEM_ID
+from app.db import control, workspace
+from app.db.seed import SYNTH_DESIGN_SYSTEM_ID
 
 # Rate limiting on the public endpoint (Technical Document §9): protects the
 # droplet and the LLM budget from abuse or accidents. Nginx adds a second
@@ -53,201 +57,125 @@ def health_check():
     return {"status": "healthy", "project": settings.PROJECT_NAME}
 
 
-# Sync endpoint on purpose: the loop (LLM calls + Postgres writes) is
-# synchronous, and FastAPI runs `def` endpoints in its threadpool.
-@app.post(f"{settings.API_V1_STR}/runs", response_model=RunResult)
-@limiter.limit("10/minute")
-def create_run(request: Request, payload: RunRequest) -> RunResult:
-    """Natural-language request in; run result out (Technical Document §2).
+# --- v2 sessions: the streamed turn (Roadmap Phase A) -------------------------
+# POST /sessions/{id}/messages opens one turn on the session engine. The loop
+# runs in a dedicated worker thread that OWNS the turn to completion (done /
+# parked); the SSE response is only a projection of its event queue. A client
+# that disconnects mid-turn abandons the projection, never the turn — the
+# events keep landing durably, and a reconnect replays them from GET /events.
+# (One active session = one worker, Architecture §10; the pool arrives in D.)
 
-    Phase 1: the real planning loop — LLM planner, tool execution writing to
-    the artifact store, Langfuse tracing, Neon-checkpointed, budget-railed.
+_active_turns: set = set()
+_active_turns_lock = threading.Lock()
 
-    When a session_id is attached (Requirement: projects-and-chat-sessions),
-    the run is also durably logged: the user message, a runs record opened at
-    start, and the assistant reply linked to the run. The design system is
-    resolved from the session's project — NOT from the payload — so a run can
-    never write artifacts against a different design system than the session it
-    is logged under (the project-wide-artifacts invariant, §3).
-    """
-    run_id = uuid.uuid4()
 
-    session = None
-    project_id = None
-    if payload.session_id is not None:
-        session = workspace.get_session(payload.session_id)
-        if session is None:
-            raise HTTPException(status_code=404,
-                                detail=f"session {payload.session_id} not found")
-        project = workspace.get_project(session["project_id"])
-        if project is None:
-            raise HTTPException(status_code=404,
-                                detail=f"project {session['project_id']} not found")
-        project_id = project["id"]
-        design_system_id = project["design_system_id"]  # session decides; payload ignored
-    else:
-        design_system_id = payload.design_system_id or SYNTH_DESIGN_SYSTEM_ID
-    brand_id = payload.brand_id or BRAND_AURABANK
+def _sse(event: dict) -> str:
+    return f"data: {json.dumps(event, default=str)}\n\n"
 
-    # Log the user turn + open the run record before invoking the graph, so the
-    # record is durable from the start and the session is titled exactly once.
-    # Bookkeeping failures here must never block the run itself.
-    if session is not None:
+
+def _stream_turn(session_id: uuid.UUID, **turn_kwargs) -> StreamingResponse:
+    with _active_turns_lock:
+        if session_id in _active_turns:
+            raise HTTPException(status_code=409,
+                                detail=f"session {session_id} already has an "
+                                       f"active turn")
+        _active_turns.add(session_id)
+
+    events: "queue.Queue[dict | None]" = queue.Queue()
+
+    def work():
         try:
-            workspace.add_message(session["id"], "user", payload.request)
-            if session.get("title") is None:
-                workspace.set_session_title(
-                    session["id"], workspace.derive_title(payload.request)
-                )
-            workspace.create_run(run_id, project_id, session["id"], payload.request)
-        except Exception:
-            logger.exception("persisting start of run %s failed", run_id)
+            for event in agent_loop.run_turn(session_id, **turn_kwargs):
+                events.put(event)
+        except (ValueError, LLMNotConfigured) as exc:
+            # Turn-opening errors (unknown session, not awaiting review,
+            # provider unconfigured) surface as a terminal error event —
+            # the HTTP status is already 200 once streaming starts.
+            events.put({"type": "error", "payload": {"message": str(exc)}})
+        except Exception as exc:  # loop.run() reports its own failures; belt+braces
+            logger.exception("turn worker for session %s crashed", session_id)
+            events.put({"type": "error", "payload": {"message": str(exc)}})
+        finally:
+            with _active_turns_lock:
+                _active_turns.discard(session_id)
+            events.put(None)
 
-    try:
-        final = agent_graph.run(run_id, payload.request, design_system_id, brand_id,
-                                llm_provider=payload.llm_provider)
-    except LLMNotConfigured as exc:
-        _persist_run_failed(session, run_id, "LLM not configured")
-        raise HTTPException(status_code=503, detail=str(exc))
-    except Exception as exc:
-        logger.exception("run %s failed", run_id)  # keep the traceback in the log
-        _persist_run_failed(session, run_id, str(exc))
-        raise HTTPException(status_code=500, detail=str(exc))
+    threading.Thread(target=work, name=f"turn-{session_id}", daemon=True).start()
 
-    result = _run_result(run_id, payload.request, design_system_id, brand_id, final)
-    if session is not None:
-        result.session_id = session["id"]
-        result.project_id = project_id
-        _persist_run_end(session["id"], run_id, result)
-    return result
+    def generate():
+        while True:
+            event = events.get()
+            if event is None:
+                break
+            yield _sse(event)
+
+    return StreamingResponse(generate(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
 
 
-@app.post(f"{settings.API_V1_STR}/runs/{{run_id}}/resume", response_model=RunResult)
+@app.post(f"{settings.API_V1_STR}/sessions/{{session_id}}/messages")
 @limiter.limit("30/minute")
-def resume_run(request: Request, run_id: uuid.UUID, payload: ResumeRequest) -> RunResult:
-    """Resume a run paused at its consolidated review (Phase 4): the human's
-    batched approve/reject re-enters the loop at the interrupt() point on the
-    checkpointer and the run continues to completion."""
-    try:
-        final = agent_graph.resume_run(
-            run_id, {"decision": payload.decision, "notes": payload.notes}
-        )
-    except ValueError as exc:
-        code = 404 if "not found" in str(exc) else 409
-        raise HTTPException(status_code=code, detail=str(exc))
-    except Exception as exc:
-        logger.exception("resume of run %s failed", run_id)
-        raise HTTPException(status_code=500, detail=str(exc))
-
-    result = _run_result(
-        run_id, final.get("user_request", ""),
-        uuid.UUID(final["design_system_id"]),
-        uuid.UUID(final["brand_id"]) if final.get("brand_id") else None,
-        final,
-    )
-
-    # If this run was persisted (session attached at create time), log the
-    # human's decision as a user turn and update the run record + assistant
-    # reply. Legacy unpersisted runs have no runs row — skip cleanly.
-    run_row = workspace.get_run(run_id)
-    if run_row is not None:
-        result.session_id = run_row["session_id"]
-        result.project_id = run_row["project_id"]
-        decision_text = ("Approve the staged change" if payload.decision == "approve"
-                         else "Reject the staged change")
-        try:
-            workspace.add_message(run_row["session_id"], "user", decision_text)
-        except Exception:
-            logger.exception("persisting resume decision for run %s failed", run_id)
-        _persist_run_end(run_row["session_id"], run_id, result)
-    return result
+def post_session_message(request: Request, session_id: uuid.UUID,
+                         payload: SessionMessageRequest) -> StreamingResponse:
+    """One designer turn: a natural-language message, or the batched decision
+    on a parked consolidated review. The design system is always resolved from
+    the session's project (the project-wide-artifacts invariant, §3); the
+    response is the turn's live SSE event stream."""
+    if workspace.get_session(session_id) is None:
+        raise HTTPException(status_code=404,
+                            detail=f"session {session_id} not found")
+    if payload.decision is not None:
+        sess = control.get_agent_session(session_id)
+        if sess is None or sess["status"] != "parked_on_review":
+            raise HTTPException(status_code=409,
+                                detail=f"session {session_id} is not awaiting review")
+    return _stream_turn(session_id, text=payload.text,
+                        decision=payload.decision, notes=payload.notes,
+                        llm_provider=payload.llm_provider)
 
 
-def _run_result(run_id, request_text, design_system_id, brand_id, final) -> RunResult:
-    reasoning_log = list(final["logs"])
-    if final.get("termination_reason"):
-        reasoning_log.append(f"Terminated: {final['termination_reason']}")
-    if final.get("summary"):
-        reasoning_log.append(f"Summary: {final['summary']}")
-
-    status = final["status"] if final["status"] != "in_progress" else "failed"
-    return RunResult(
-        run_id=run_id,
-        request=request_text,
-        design_system_id=design_system_id,
-        brand_id=brand_id,
-        status=status,
-        plan=[PlanStep(**step) for step in final["plan"]],
-        artifacts_created=[ArtifactOut(**row) for row in final["artifact_rows"]],
-        artifacts_updated=[],
-        reasoning_log=reasoning_log,
-        review=final.get("pending_review") if status == "awaiting_review" else None,
-    )
+@app.post(f"{settings.API_V1_STR}/sessions/{{session_id}}/replay")
+@limiter.limit("30/minute")
+def replay_session(request: Request, session_id: uuid.UUID) -> StreamingResponse:
+    """Continue a turn interrupted by a killed worker: the transcript is the
+    checkpoint, resume = replay. Completed tool calls are re-observed, never
+    re-executed."""
+    sess = control.get_agent_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404,
+                            detail=f"session {session_id} has no agent state")
+    if sess["status"] != "running":
+        raise HTTPException(status_code=409,
+                            detail=f"session {session_id} has no interrupted "
+                                   f"turn (status: {sess['status']})")
+    return _stream_turn(session_id)
 
 
-def _assistant_text(result: RunResult) -> str:
-    """The concise assistant reply persisted for a run — mirrors what the
-    frontend shows, so a reloaded chat reads sensibly from stored text alone."""
-    if result.status == "awaiting_review":
-        return "This change needs your call before anything is applied."
-    if result.status == "completed":
-        created = len(result.artifacts_created)
-        updated = len(result.artifacts_updated)
-        if created + updated == 0:
-            return "Done — no artifacts needed changes."
-        parts = []
-        if created:
-            parts.append(f"{created} artifact{'s' if created > 1 else ''} created")
-        if updated:
-            parts.append(f"{updated} updated")
-        return "Done — " + ", ".join(parts) + "."
-    if result.status == "out_of_budget":
-        return "Run stopped: out of budget. Partial progress is saved in the store."
-    return "Run failed. Check the backend logs for details."
+@app.get(f"{settings.API_V1_STR}/sessions/{{session_id}}/state",
+         response_model=Optional[AgentSessionOut])
+@limiter.limit("60/minute")
+def get_session_state(request: Request, session_id: uuid.UUID):
+    """The session's control-plane state: status, budget counters, and the
+    pending review payload when parked — the reload path for a review card
+    lost to a page refresh."""
+    if workspace.get_session(session_id) is None:
+        raise HTTPException(status_code=404,
+                            detail=f"session {session_id} not found")
+    sess = control.get_agent_session(session_id)
+    return AgentSessionOut(**sess) if sess else None
 
 
-def _result_summary(result: RunResult) -> dict:
-    """Enough to redisplay the finished/paused run on reload without
-    re-deriving it (Requirement §4.4): artifact ids, the reasoning log, and the
-    review payload when the run is parked."""
-    return {
-        "status": result.status,
-        "summary_text": _assistant_text(result),
-        "reasoning_log": result.reasoning_log,
-        "artifacts_created": [str(a.row_id) for a in result.artifacts_created],
-        "artifacts_updated": [str(a.row_id) for a in result.artifacts_updated],
-        "review": result.review,
-    }
-
-
-def _persist_run_end(session_id, run_id, result: RunResult) -> None:
-    """Close out a persisted run: update the runs record, log the assistant
-    reply linked to the run, bump the session. Bookkeeping only — a failure
-    here is logged, never surfaced, so it can't mask a real run result."""
-    try:
-        workspace.finish_run(run_id, result.status, _result_summary(result))
-        workspace.add_message(
-            session_id, "assistant", _assistant_text(result), run_id=run_id
-        )
-        workspace.touch_session(session_id)
-    except Exception:
-        logger.exception("persisting end of run %s failed", run_id)
-
-
-def _persist_run_failed(session, run_id, reason: str) -> None:
-    """Mark a persisted run failed when the graph raised hard, so its record
-    doesn't sit stuck at 'running'. No-op for legacy unpersisted runs."""
-    if session is None:
-        return
-    try:
-        workspace.finish_run(run_id, "failed", {"status": "failed", "error": reason})
-        workspace.add_message(
-            session["id"], "assistant",
-            "Run failed. Check the backend logs for details.", run_id=run_id,
-        )
-        workspace.touch_session(session["id"])
-    except Exception:
-        logger.exception("persisting failure of run %s failed", run_id)
+@app.get(f"{settings.API_V1_STR}/sessions/{{session_id}}/events",
+         response_model=List[EventOut])
+@limiter.limit("60/minute")
+def list_session_events(request: Request, session_id: uuid.UUID,
+                        after: int = 0) -> List[EventOut]:
+    """The persisted event tail, for reconnect replay (`after` = last seen seq)."""
+    if workspace.get_session(session_id) is None:
+        raise HTTPException(status_code=404,
+                            detail=f"session {session_id} not found")
+    return [EventOut(**e) for e in control.list_events(session_id, after)]
 
 
 @app.get(f"{settings.API_V1_STR}/artifacts", response_model=List[ArtifactOut])

@@ -1,24 +1,24 @@
 /**
  * TyxFlow — sessions sidebar, chat, artifact workspace (Technical Document §2
- * + Requirement: projects-and-chat-sessions).
+ * + Roadmap Phase A: the loop and the stream).
  *
- * The sidebar lists a project's chat sessions; the chat is the conversation
- * with the planning loop for the selected session; the workspace is the
- * project-wide versioned artifact store. Chat history is durable but is never
- * fed back to the planner (§3) — a run always grounds itself against the
- * artifact store, so switching sessions changes only what the human sees.
+ * The sidebar lists a project's chat sessions; the chat is a live turn on the
+ * v2 session engine — POST /sessions/{id}/messages streams the event protocol
+ * (Architecture §11) and the activity timeline renders tool.* events AS THEY
+ * HAPPEN (replacing v1's fake post-hoc reasoning_log drip). A blast-radius
+ * pause arrives as review.requested and parks the session; the review card's
+ * decision resumes it as a new message on the same stream.
  *
- * Runs are non-streaming (POST /runs returns the finished RunResult), so the
- * reasoning log is replayed into the running message's activity timeline when
- * the response lands. On session open, persisted messages are reloaded and a
- * parked awaiting_review run re-attaches its review card via its run_id.
+ * On session open, persisted messages reload and a session parked_on_review
+ * re-attaches its review card from the session's control-plane state.
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import type { ChatMessage, PendingReview, Project, Session } from './types';
+import type { ArtifactChip, ChatEvent, ChatMessage, PendingReview, Project, Session } from './types';
 import {
-  createProject, createSession, getArtifacts, getMessages, getParkedRuns,
-  getProjects, getSessions, postApprove, postResume, postRun, renameProject,
+  createProject, createSession, getArtifacts, getMessages, getProjects,
+  getSessions, getSessionState, postApprove, renameProject,
+  streamSessionMessage, type SessionTurnBody,
 } from './api';
 import { artifactLabel, mapArtifact, toChip } from './artifacts';
 import { ChatPanel } from './components/ChatPanel';
@@ -27,7 +27,6 @@ import { SessionSidebar } from './components/SessionSidebar';
 
 let msgSeq = 0;
 const nextId = () => `msg-${Date.now()}-${msgSeq++}`;
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -67,27 +66,32 @@ export default function App() {
     } catch { /* sidebar refresh is best-effort */ }
   }, []);
 
-  // Rebuild a session's chat from persisted messages; re-attach the review
-  // card to any assistant message whose run is still parked awaiting_review.
-  const openSession = async (projectId: string, sessionId: string) => {
+  // Rebuild a session's chat from persisted messages; when the session is
+  // parked_on_review, re-attach its review card (from the control-plane
+  // state) to the last assistant message — the page-refresh reload path.
+  const openSession = async (_projectId: string, sessionId: string) => {
     setActiveSessionId(sessionId);
     setSelectedId(null);
     try {
-      const [msgs, parked] = await Promise.all([
+      const [msgs, state] = await Promise.all([
         getMessages(sessionId),
-        getParkedRuns(projectId),
+        getSessionState(sessionId),
       ]);
-      const reviewByRun = new Map<string, any>(
-        parked.filter(r => r.result_summary?.review).map(r => [r.id, r.result_summary.review]),
-      );
-      setMessages(msgs.map((m: any): ChatMessage => ({
+      const list = msgs.map((m: any): ChatMessage => ({
         id: m.id,
         role: m.role,
         text: m.text,
-        review: m.role === 'assistant' && m.run_id && reviewByRun.has(m.run_id)
-          ? { runId: m.run_id, ...reviewByRun.get(m.run_id) }
-          : undefined,
-      })));
+      }));
+      if (state?.status === 'parked_on_review' && state.pending_review) {
+        const last = [...list].reverse().find(m => m.role === 'assistant');
+        if (last) last.review = state.pending_review as PendingReview;
+        else list.push({
+          id: nextId(), role: 'assistant',
+          text: 'This change needs your call before anything is applied.',
+          review: state.pending_review as PendingReview,
+        });
+      }
+      setMessages(list);
     } catch (err) {
       setMessages([{
         id: nextId(), role: 'assistant', error: true,
@@ -185,59 +189,87 @@ export default function App() {
     setMessages([]);
   };
 
-  // Replay the finished run into the chat: drip the reasoning log through
-  // the activity timeline, then settle the message with its outcome.
-  const processRunResult = async (data: any, msgId: string) => {
-    const log: string[] = data.reasoning_log || [];
-    const delay = Math.min(280, Math.max(60, 4000 / Math.max(log.length, 1)));
-    for (let i = 0; i < log.length; i++) {
-      const events = [
-        ...log.slice(0, i).map(label => ({ label, done: true })),
-        { label: log[i], done: false },
-      ];
-      updateMessage(msgId, { events });
-      await sleep(delay);
-    }
-    const doneEvents = log.map(label => ({ label, done: true }));
-
-    const touched = [...(data.artifacts_created || []), ...(data.artifacts_updated || [])]
-      .map(a => toChip(mapArtifact(a)));
-
-    let text = '';
+  // Drive one live turn on the session engine: consume the SSE event stream
+  // and render it as it arrives — text deltas into the message body, tool
+  // events into the activity timeline, staged artifacts as chips, a review
+  // request as the inline card. This IS the timeline now: real events, live,
+  // not a replayed log.
+  const streamTurn = async (sessionId: string, body: SessionTurnBody, msgId: string) => {
+    let liveText = '';
+    let timeline: ChatEvent[] = [];
+    let chips: ArtifactChip[] = [];
     let review: PendingReview | undefined;
+    let finalText = '';
     let error = false;
 
-    if (data.status === 'awaiting_review' && data.review) {
-      review = { runId: data.run_id, ...data.review };
-      text = 'This change needs your call before anything is applied.';
-    } else if (data.status === 'completed') {
-      const created = (data.artifacts_created || []).length;
-      const updated = (data.artifacts_updated || []).length;
-      text = created + updated === 0
-        ? 'Done — no artifacts needed changes.'
-        : `Done — ${[
-            created && `${created} artifact${created > 1 ? 's' : ''} created`,
-            updated && `${updated} updated`,
-          ].filter(Boolean).join(', ')}.`;
-    } else if (data.status === 'out_of_budget') {
-      error = true;
-      text = 'Run stopped: out of budget. Partial progress is saved in the store.';
-    } else {
-      error = true;
-      text = 'Run failed. Check the backend logs for details.';
-    }
+    // Assistant text that precedes tool calls is working narration — fold it
+    // into the timeline when the tools start, keep only the final reply as text.
+    const foldTextIntoTimeline = () => {
+      const t = liveText.trim();
+      if (t) timeline = [...timeline, { label: t, done: true }];
+      liveText = '';
+    };
 
+    await streamSessionMessage(sessionId, body, ev => {
+      const p = ev.payload || {};
+      switch (ev.type) {
+        case 'assistant.delta':
+          liveText += p.text;
+          updateMessage(msgId, { text: liveText });
+          break;
+        case 'tool.started':
+          foldTextIntoTimeline();
+          timeline = [...timeline, { label: `${p.tool} — running…`, done: false }];
+          updateMessage(msgId, { text: '', events: timeline });
+          break;
+        case 'tool.finished': {
+          const label = p.status === 'success'
+            ? `${p.tool} wrote ${p.result.artifact_type} v${p.result.version} (draft)`
+            : `${p.tool} failed: ${p.result.error}`;
+          timeline = timeline.map((e, i) =>
+            i === timeline.length - 1 && !e.done ? { label, done: true } : e);
+          updateMessage(msgId, { events: timeline });
+          break;
+        }
+        case 'artifact.staged':
+          chips = [...chips, toChip(mapArtifact(p.row))];
+          updateMessage(msgId, { artifactChips: chips });
+          break;
+        case 'review.requested':
+          review = p as PendingReview;
+          break;
+        case 'review.resolved':
+          timeline = [...timeline, { label: p.outcome, done: true }];
+          updateMessage(msgId, { events: timeline });
+          break;
+        case 'budget.warning':
+          timeline = [...timeline, { label: `Out of budget — wrapping up (${p.reason})`, done: true }];
+          updateMessage(msgId, { events: timeline });
+          break;
+        case 'turn.finished':
+          finalText = p.summary || liveText;
+          error = p.status === 'failed' || p.status === 'out_of_budget';
+          break;
+        case 'error':
+          error = true;
+          finalText = p.message;
+          break;
+      }
+    });
+
+    if (review && !finalText) {
+      finalText = 'This change needs your call before anything is applied.';
+    }
     updateMessage(msgId, {
-      running: false, events: doneEvents, text, error,
-      artifactChips: touched.length > 0 ? touched : undefined,
-      review,
+      running: false, text: finalText, error, events: timeline,
+      artifactChips: chips.length > 0 ? chips : undefined, review,
     });
 
     // Refresh from the store so status flips (approved/superseded) show too,
-    // and the sidebar re-titles/re-sorts the session this run belongs to.
+    // and the sidebar re-titles/re-sorts the session this turn belongs to.
     await loadArtifacts(activeProject?.design_system_id);
     if (activeProjectId) refreshSessions(activeProjectId);
-    if (touched.length > 0) setSelectedId(touched[touched.length - 1].id);
+    if (chips.length > 0) setSelectedId(chips[chips.length - 1].id);
   };
 
   const send = async (text: string) => {
@@ -269,11 +301,11 @@ export default function App() {
       events: [{ label: 'Planning…', done: false }],
     });
     try {
-      await processRunResult(await postRun(text, provider, sessionId ?? undefined), runMsgId);
+      await streamTurn(sessionId!, { text, llm_provider: provider }, runMsgId);
     } catch (err) {
       updateMessage(runMsgId, {
         running: false, error: true, events: [],
-        text: `Run failed: ${(err as Error).message}`,
+        text: `Turn failed: ${(err as Error).message}`,
       });
     } finally {
       setIsRunning(false);
@@ -282,7 +314,7 @@ export default function App() {
 
   const resolveReview = async (messageId: string, decision: 'approve' | 'reject') => {
     const msg = messages.find(m => m.id === messageId);
-    if (!msg?.review || isRunning) return;
+    if (!msg?.review || isRunning || !activeSessionId) return;
     setIsRunning(true);
     updateMessage(messageId, { reviewDecision: decision });
     addMessage({
@@ -292,10 +324,10 @@ export default function App() {
     const runMsgId = nextId();
     addMessage({
       id: runMsgId, role: 'assistant', text: '', running: true,
-      events: [{ label: 'Resuming from checkpoint…', done: false }],
+      events: [{ label: 'Applying your decision…', done: false }],
     });
     try {
-      await processRunResult(await postResume(msg.review.runId, decision), runMsgId);
+      await streamTurn(activeSessionId, { decision }, runMsgId);
     } catch (err) {
       updateMessage(messageId, { reviewDecision: undefined });
       updateMessage(runMsgId, {

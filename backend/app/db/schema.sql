@@ -327,3 +327,44 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session
     ON chat_messages (session_id, created_at);
+
+-- ============================================================================
+-- v2 control plane: agent sessions + events (Roadmap Phase A).
+--
+-- A chat session becomes a durable *agent session* the moment its first v2
+-- turn opens: `sessions.id` is the same UUID as `chat_sessions.id` (1:1,
+-- created lazily). The row holds the session state machine and the current
+-- leg's budget counters; the full history is the append-only `events` table
+-- (the recent tail of the JSONL transcript, for fast UI replay) — a "run" is
+-- no longer an entity, just a span of events in a session.
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id                 UUID PRIMARY KEY REFERENCES chat_sessions (id),
+    project_id         UUID NOT NULL REFERENCES projects (id),
+    status             TEXT NOT NULL DEFAULT 'running'
+        CHECK (status IN ('running', 'parked_on_user', 'parked_on_review', 'done')),
+    -- Budget counters for the CURRENT leg (a designer replying resets the leg).
+    prompt_tokens      INT NOT NULL DEFAULT 0,
+    completion_tokens  INT NOT NULL DEFAULT 0,
+    steps              INT NOT NULL DEFAULT 0,
+    -- The consolidated review payload while status = 'parked_on_review'.
+    pending_review     JSONB,
+    llm_provider       TEXT,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_project_status
+    ON sessions (project_id, status);
+
+-- Append-only event log per session; seq is dense and strictly increasing
+-- (single writer per session — the one worker holding the session's turn).
+CREATE TABLE IF NOT EXISTS events (
+    session_id  UUID NOT NULL REFERENCES sessions (id),
+    seq         BIGINT NOT NULL CHECK (seq >= 1),
+    type        TEXT NOT NULL,
+    payload     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (session_id, seq)
+);

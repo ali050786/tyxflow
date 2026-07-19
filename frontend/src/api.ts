@@ -18,17 +18,53 @@ export function getArtifacts(designSystemId?: string): Promise<any[]> {
   return fetch(`${API_BASE}/api/v1/artifacts${qs}`, { headers: HEADERS }).then(unwrap);
 }
 
-// v0 request/response shape: natural-language request in; run result out
-// (artifacts created/updated + the plan and reasoning that produced them).
-// A session_id attaches the run to a chat session so it's durably logged; the
-// design system is then resolved from the session's project, not the payload.
-export function postRun(
-  request: string, llmProvider: string, sessionId?: string,
-): Promise<any> {
-  return fetch(`${API_BASE}/api/v1/runs`, {
+// --- v2 sessions: the streamed turn (Roadmap Phase A) ---------------------
+
+export interface SessionTurnBody {
+  text?: string;
+  decision?: 'approve' | 'reject';
+  notes?: string;
+  llm_provider?: string;
+}
+
+// One designer turn on the session engine: POST opens the turn, the response
+// is a live SSE stream of the event protocol (Architecture §11). Events are
+// parsed here and handed to `onEvent` as they arrive.
+export async function streamSessionMessage(
+  sessionId: string, body: SessionTurnBody, onEvent: (ev: any) => void,
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/v1/sessions/${sessionId}/messages`, {
     method: 'POST',
     headers: HEADERS,
-    body: JSON.stringify({ request, llm_provider: llmProvider, session_id: sessionId }),
+    body: JSON.stringify(body),
+  });
+  if (!response.ok || !response.body) {
+    const detail = await response.json().catch(() => null);
+    throw new Error(detail?.detail || `HTTP ${response.status}`);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sep;
+    while ((sep = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      const data = frame.split('\n').find(l => l.startsWith('data: '));
+      if (data) onEvent(JSON.parse(data.slice(6)));
+    }
+  }
+}
+
+// The session's control-plane state (status, budget counters, and the parked
+// review payload when present) — the reload path for a review card lost to a
+// page refresh. Null when the session has no agent state yet.
+export function getSessionState(sessionId: string): Promise<any | null> {
+  return fetch(`${API_BASE}/api/v1/sessions/${sessionId}/state`, {
+    headers: HEADERS,
   }).then(unwrap);
 }
 
@@ -71,24 +107,6 @@ export function createSession(projectId: string): Promise<any> {
 export function getMessages(sessionId: string): Promise<any[]> {
   return fetch(`${API_BASE}/api/v1/sessions/${sessionId}/messages`, {
     headers: HEADERS,
-  }).then(unwrap);
-}
-
-// The parked-review read path: awaiting_review runs come back with their
-// review payload in result_summary, so a page reload can re-attach the
-// review card to its assistant message.
-export function getParkedRuns(projectId: string): Promise<any[]> {
-  return fetch(
-    `${API_BASE}/api/v1/projects/${projectId}/runs?status=awaiting_review`,
-    { headers: HEADERS },
-  ).then(unwrap);
-}
-
-export function postResume(runId: string, decision: 'approve' | 'reject'): Promise<any> {
-  return fetch(`${API_BASE}/api/v1/runs/${runId}/resume`, {
-    method: 'POST',
-    headers: HEADERS,
-    body: JSON.stringify({ decision }),
   }).then(unwrap);
 }
 

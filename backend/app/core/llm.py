@@ -159,6 +159,112 @@ class LLMClient:
             )
         return extract_json(response.choices[0].message.content)
 
+    def chat_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None,
+        usage: UsageTracker,
+        name: str = "loop",
+        temperature: float = 0.2,
+        max_retries: int = 3,
+    ):
+        """One streamed chat call with NATIVE tool calling (Roadmap Phase A §3).
+
+        A generator: yields {"delta": str} chunks as text streams in, then one
+        final {"message": {"content": str, "tool_calls": [{id, name,
+        arguments}]}} record. `tools` are TyxFlow tool definitions
+        (to_llm_tool_definition shape); None/[] disables tool use — the
+        wrap-up call.
+
+        One hardened path (Architecture §14.5): the OpenAI-compatible
+        providers (OpenRouter / DeepSeek v4 flash, Groq). The Anthropic SDK
+        path keeps chat_json for tool internals but is not wired into the
+        native loop yet.
+        """
+        if self.provider == "anthropic":
+            raise LLMNotConfigured(
+                "The v2 session loop runs on the OpenAI-compatible hardened "
+                "path (OpenRouter / DeepSeek / Groq) only for now — pick one "
+                "of those providers (Architecture §14.5, single conformance-"
+                "tested path)."
+            )
+        from openai import APIConnectionError, APIError, RateLimitError
+
+        params: dict = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if tools:
+            params["tools"] = [
+                {"type": "function", "function": t} for t in tools
+            ]
+            params["tool_choice"] = "auto"
+
+        delay = 2.0
+        for attempt in range(max_retries + 1):
+            try:
+                stream = self._client.chat.completions.create(**params)
+                yield from self._consume_tool_stream(stream, usage)
+                return
+            except (RateLimitError, APIConnectionError, APIError) as exc:
+                # Recovery rail (Phase A §5): retry with backoff on provider
+                # errors. A stream that already emitted deltas may re-emit
+                # them on retry; the client renders latest-wins.
+                if attempt == max_retries:
+                    raise
+                logger.warning("%s from %s on %s, retrying in %.0fs",
+                               type(exc).__name__, self.provider, name, delay)
+                time.sleep(delay)
+                delay *= 2
+
+    def _consume_tool_stream(self, stream, usage: UsageTracker):
+        content_parts: list[str] = []
+        calls: dict[int, dict] = {}
+        for chunk in stream:
+            if getattr(chunk, "usage", None) is not None:
+                usage.record(chunk.usage.prompt_tokens,
+                             chunk.usage.completion_tokens, self.model)
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta is None:
+                continue
+            if delta.content:
+                content_parts.append(delta.content)
+                yield {"delta": delta.content}
+            for tc in delta.tool_calls or ():
+                slot = calls.setdefault(
+                    tc.index, {"id": None, "name": None, "arguments": ""}
+                )
+                if tc.id:
+                    slot["id"] = tc.id
+                if tc.function is not None:
+                    if tc.function.name:
+                        slot["name"] = tc.function.name
+                    if tc.function.arguments:
+                        slot["arguments"] += tc.function.arguments
+
+        tool_calls = []
+        for index in sorted(calls):
+            slot = calls[index]
+            try:
+                arguments = json.loads(slot["arguments"]) if slot["arguments"] else {}
+            except json.JSONDecodeError:
+                # Malformed arguments become an executable error downstream:
+                # the executor returns it as the tool result so the model
+                # can correct itself on the next turn.
+                arguments = {"__malformed_arguments__": slot["arguments"]}
+            tool_calls.append({
+                "id": slot["id"] or f"call_{index}",
+                "name": slot["name"] or "",
+                "arguments": arguments,
+            })
+        yield {"message": {"content": "".join(content_parts),
+                           "tool_calls": tool_calls}}
+
     def _chat_json_anthropic(self, messages, usage, max_retries) -> dict:
         import anthropic
 

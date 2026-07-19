@@ -12,11 +12,14 @@ import type { ArtifactChip, ChatMessage } from '../types';
 import { statusDot, typeLabel } from '../artifacts';
 import { ReviewCard } from './ReviewCard';
 
+// The v2 loop's hardened path is OpenAI-compatible native tool calling
+// (Architecture §14.5): OpenRouter / DeepSeek / Groq. Claude stays listed but
+// disabled until an Anthropic tool-use path is conformance-tested.
 const PROVIDER_OPTIONS = [
   { id: 'groq', label: 'Groq' },
   { id: 'openrouter', label: 'OpenRouter' },
   { id: 'deepseek', label: 'DeepSeek 4 Flash' },
-  { id: 'anthropic', label: 'Claude' },
+  { id: 'anthropic', label: 'Claude (not yet on v2 loop)', disabled: true },
 ];
 
 interface ChatPanelProps {
@@ -192,7 +195,7 @@ export function ChatPanel({
               className="bg-transparent text-[11px] text-neutral-500 hover:text-neutral-300 px-1.5 py-1 rounded-md focus:outline-none cursor-pointer disabled:opacity-60"
             >
               {PROVIDER_OPTIONS.map(p => (
-                <option key={p.id} value={p.id} className="bg-ink-850 text-neutral-200">{p.label}</option>
+                <option key={p.id} value={p.id} disabled={p.disabled} className="bg-ink-850 text-neutral-200">{p.label}</option>
               ))}
             </select>
             <button
