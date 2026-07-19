@@ -98,8 +98,9 @@ def check_registry():
     print("\n— 0. ask_designer is registered; everything else intact —")
     reg = agent_loop.TOOL_REGISTRY
     tool = reg.get("ask_designer")
-    check("ask_designer is in the loop's registry (15 tools total)",
-          tool is not None and len(reg) == 15, str(sorted(reg)))
+    check("ask_designer joined the registry without dropping the B2-era 15 "
+          "(later slices may add more)",
+          tool is not None and len(reg) >= 15, str(sorted(reg)))
     check("ask_designer writes nothing and parks on user",
           tool is not None and not tool.writes_artifact
           and getattr(tool, "parks_on_user", False))

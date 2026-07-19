@@ -97,7 +97,33 @@ ask, never guess — Architecture §14.3), instead of a guessed artifact.
   SAME session and generation proceeds with the full dialogue in
   context; a malformed ask is a tool error, not a park.
 
-Still to come in Phase B: skills (B4), generator retirement (B5+),
+**Slice B4 — skills (2026-07-19)**
+
+Expertise on demand: each `expertise/*.md` doc is now a skill — a one-line
+description rides in the system prompt at near-zero cost, and the full
+document loads into the model's context only on `use_skill(name)`. Same
+"never RAG the expertise; load the whole doc" rule as v1, paid only when
+relevant. This completes the workbench craft path: read the store (B1),
+load the craft (B4), stage the artifact (B2).
+
+- `app/tools/skills.py` — `list_skills()` (fresh directory scan per prompt
+  assembly: new expertise = drop a file, no code, no restart),
+  `skills_block()` (the catalogue injected into every assembled system
+  prompt), and the `use_skill` tool (returns the full doc verbatim;
+  unknown names error listing what exists). Reuses `load_expertise` — one
+  loader, one cache, loud on missing docs.
+- `expertise/user_flow.md` rewritten PROCEDURAL: the house method as seven
+  ordered steps (grounding → step list → primary path → decision exits →
+  rule-generated failure branches → human exits → audit), with the
+  vocabulary and style contract kept. The generators load the same doc
+  unchanged in mechanism (their internals stay untouched until B5).
+- `verify_v2_phaseB4.py` — the slice's green checkpoint (16 checks): skill
+  content absent from context until `use_skill` is called, then present
+  verbatim in the model's next call; every doc catalogued, descriptions
+  only in the prompt; drop-a-file works live; unknown skills error
+  actionably.
+
+Still to come in Phase B: generator retirement (B5+),
 conversation-as-memory (B6), guidance docs (B7).
 
 ### v2 Phase A — the loop and the stream (2026-07-19)

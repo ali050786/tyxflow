@@ -40,6 +40,7 @@ from app.tools.generate_user_stories import GenerateUserStoriesTool
 from app.tools.generate_wireframe import GenerateWireframeTool
 from app.tools.ask_designer import AskDesignerTool
 from app.tools.run_diff_analysis import RunDiffAnalysisTool
+from app.tools.skills import UseSkillTool, skills_block
 from app.tools.stage_artifact import StageArtifactTool
 from app.tools.workbench import WORKBENCH_READ_TOOLS
 
@@ -49,9 +50,10 @@ logger = logging.getLogger(__name__)
 # the engine, not the tools), plus the Phase B workbench: the READ tools
 # (slice B1 — search, read, brief, impact walk, staleness, diff), the
 # single write tool stage_artifact (slice B2 — validators as a feedback
-# loop, depends_on honesty check, idempotent on replay), and first-class
+# loop, depends_on honesty check, idempotent on replay), first-class
 # clarification ask_designer (slice B3 — parks the session on user input
-# exactly like it parks on review).
+# exactly like it parks on review), and use_skill (slice B4 — full
+# expertise docs on demand; only one-line descriptions ride in the prompt).
 TOOL_REGISTRY: Dict[str, UXTool] = {
     tool.name: tool for tool in [
         GeneratePersonaTool(),
@@ -64,6 +66,7 @@ TOOL_REGISTRY: Dict[str, UXTool] = {
         *WORKBENCH_READ_TOOLS,
         StageArtifactTool(),
         AskDesignerTool(),
+        UseSkillTool(),
     ]
 }
 
@@ -166,7 +169,11 @@ def assemble_messages(events: List[dict], env_block: str
             start = i + 1
 
     messages: List[dict] = [
-        {"role": "system", "content": SYSTEM_PROMPT + "\n" + env_block}
+        # Skills catalogue (B4): one line per expertise doc, assembled fresh
+        # so a dropped file appears without a restart. Full content enters
+        # context only through a use_skill tool result.
+        {"role": "system",
+         "content": SYSTEM_PROMPT + "\n" + skills_block() + "\n\n" + env_block}
     ]
     pending: Dict[str, dict] = {}
     for ev in events[start:]:
