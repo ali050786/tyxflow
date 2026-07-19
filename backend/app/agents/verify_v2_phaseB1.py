@@ -48,7 +48,7 @@ READ_TOOL_NAMES = [t.name for t in WORKBENCH_READ_TOOLS]
 # workbench-built now).
 GENERATOR_NAMES = [
     "generate_persona",
-    "generate_ia", "generate_edge_cases", "generate_wireframe",
+    "generate_edge_cases", "generate_wireframe",
     "run_diff_analysis",
 ]
 

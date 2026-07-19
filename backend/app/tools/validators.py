@@ -85,3 +85,34 @@ def validate_stories(content: dict) -> None:
                 f"(a list of at least 2), got: {criteria!r}"
             )
 
+
+def validate_ia(content: dict) -> None:
+    """The IA contract: a well-formed navigation tree with unique ids, plus
+    the recorded rationale that makes it a decision rather than a sketch."""
+    for key in ("name", "description", "navigation", "rationale"):
+        if not content.get(key):
+            raise ValueError(f"IA output missing required key: {key}")
+    if not isinstance(content["navigation"], list):
+        raise ValueError("IA navigation must be a list of nodes")
+
+    seen: set = set()
+
+    def walk(nodes, path):
+        for node in nodes:
+            node_id = node.get("id")
+            if not node_id or not NODE_ID_RE.match(node_id):
+                raise ValueError(f"invalid IA node id at {path}: {node_id!r}")
+            if node_id in seen:
+                raise ValueError(f"duplicate IA node id: {node_id}")
+            seen.add(node_id)
+            if not node.get("label"):
+                raise ValueError(f"IA node {node_id}: label is required")
+            children = node.get("children")
+            if not isinstance(children, list):
+                raise ValueError(f"IA node {node_id}: children must be a list ([] if leaf)")
+            walk(children, f"{path}/{node_id}")
+
+    walk(content["navigation"], "")
+    if not seen:
+        raise ValueError("IA navigation must contain at least one node")
+

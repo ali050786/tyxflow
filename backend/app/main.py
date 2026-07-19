@@ -19,8 +19,7 @@ from app.api.schemas import (
     ProjectCreateRequest, ProjectOut, ProjectUpdateRequest, RunRecordOut,
     SessionMessageRequest, SessionOut,
 )
-from app.tools.generate_ia import validate_ia
-from app.tools.validators import validate_flow
+from app.tools.validators import validate_flow, validate_ia
 from app.core.config import settings
 from app.core.llm import LLMNotConfigured
 from app.core.security import BearerTokenMiddleware

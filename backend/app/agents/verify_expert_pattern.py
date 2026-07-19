@@ -23,9 +23,8 @@ from app.tools.base import UXArtifactType, load_expertise
 from app.tools.generate_edge_cases import (
     SYNTHESIS_SYSTEM_PROMPT, validate_edge_cases,
 )
-from app.tools.generate_ia import IA_SYSTEM_PROMPT, validate_ia
 from app.tools.generate_persona import PERSONA_SYSTEM_PROMPT, validate_persona
-from app.tools.validators import validate_flow, validate_stories
+from app.tools.validators import validate_flow, validate_stories, validate_ia
 from app.tools.skills import UseSkillTool
 from app.tools.generate_wireframe import (
     WIREFRAME_SYSTEM_PROMPT, validate_wireframe,
@@ -149,7 +148,11 @@ CASES = {
             e for e in GOOD_FLOW["edges"] if e["kind"] not in ("cancel", "error")]}),
     },
     UXArtifactType.IA_DECISION.value: {
-        "prompt": IA_SYSTEM_PROMPT, "phrase": "organising principle",
+        # Retired generator (B5b): IA decisions are workbench-built now, so the
+        # expertise reaches the model whole as the use_skill payload — that
+        # payload is this type's "composed prompt" for the §2.1 check.
+        "prompt": UseSkillTool().execute({"name": "ia_decision"}, None)["expertise"],
+        "phrase": "organising principle",
         "good": lambda: validate_ia(GOOD_IA),
         "bad": lambda: validate_ia({**GOOD_IA, "rationale": ""}),
     },
